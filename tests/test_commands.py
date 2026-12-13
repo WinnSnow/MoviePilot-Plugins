@@ -86,9 +86,10 @@ def test_commands_workflow_and_reply_routing(rig):
     for command in ("/wxstatus", "/wxlogin", "/wxcode", "/wxcheck", "/wxcancel", "/wxtest", "/wxhelp"):
         assert g.command(event(command))
         rig.drain(g)
-    assert not rig.logs.wechat
-    assert "/wxhelp" in rig.logs.push[-1][1]
-    assert any("验证码只在管理页提交" in row[1] for row in rig.logs.push)
+    assert len(rig.logs.wechat) == 7
+    assert "/wxhelp" in rig.logs.wechat[-1][2]
+    assert any("验证码只在管理页提交" in row[2] for row in rig.logs.wechat)
+    assert len(rig.logs.push) == 1 and "通知测试" in rig.logs.push[0][1]
     rig.cloud.data = rig.cookie("cloud")
     assert g.command(event("/wxsync"))
     rig.drain(g)

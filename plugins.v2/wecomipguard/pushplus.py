@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
+from .delivery import DeliveryError
 from .models import Config, ConfigError, GuardError, NetworkError, ProtocolError
 from .wecom import QR, QR_KEY, QR_PATH, qr_mime
 
@@ -66,7 +67,7 @@ class PushPlus:
     def send(self, title, text, qr=None, deadline=None):
         if not self.token:
             raise ConfigError("未配置 PushPlus 个人 Token")
-        if deadline and deadline <= self.clock():
+        if (qr and not deadline) or (deadline and deadline <= self.clock()):
             raise ProtocolError("二维码已超出发送时限")
         use_image = bool(qr and self._public(qr, deadline))
         if qr and not use_image:
@@ -113,6 +114,16 @@ class Notifications:
         self.push = push
         self.site = site
         self.wechat = wechat
+        self.requester = ""
+        self.blocked_users = set()
+
+    @property
+    def login_user(self):
+        if self.requester:
+            return self.requester
+        if self.conf.wechat_source and len(self.conf.admins) == 1:
+            return self.conf.admins[0]
+        return ""
 
     def _post(self, title, text, qr=None, deadline=None):
         if not self.conf.push_enabled:
@@ -122,10 +133,11 @@ class Notifications:
             self.store.status("push", "正常" if not qr or kind == "图片" else "已转文字")
             self.store.recovered("push")
             return True
-        except GuardError as exc:
-            self.store.status("push", str(exc))
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, GuardError) else "PushPlus 未确认接收，请检查配置"
+            self.store.status("push", message)
             if self.store.incident("push", self.conf.remind_minutes * 60):
-                self.store.record("PushPlus", str(exc), "error")
+                self.store.record("PushPlus", message, "error")
             return False
 
     def _local(self, title, text):
@@ -134,34 +146,105 @@ class Notifications:
         except Exception:
             self.store.record("站内通知", "消息投递失败", "error")
 
-    def _wechat(self, user, title, text):
-        if self.conf.wechat_source and user in self.conf.admins:
-            try:
-                self.wechat(user, title, text)
-            except Exception:
-                self.store.record("企业微信", "定向消息投递失败", "error")
+    def send_app(self, user, title, text, qr=None, deadline=None):
+        """Return None only for positive API acknowledgement of every message."""
+        try:
+            if not self.conf.wechat_source or user not in self.conf.admins:
+                raise DeliveryError("未匹配企微渠道和管理员")
+            if self.wechat(user, title, text, qr, deadline) is not True:
+                raise DeliveryError("企微未确认接收消息")
+        except DeliveryError as exc:
+            problem = exc
+        except Exception:
+            problem = DeliveryError("企微发送异常，未确认接收")
+        else:
+            self.blocked_users.discard(user)
+            self.store.status("wechat", "正常")
+            return None
+        if problem.code == 60020:
+            self.blocked_users.add(user)
+        self.store.status("wechat", str(problem))
+        self.store.record("企微发送失败", f"{title} · {problem}", "warning")
+        return problem
 
-    def notify(self, event, title, text, *, qr=None, deadline=None, incident="", level="info", record=True):
+    def fallback(self, title, text, problem, *, login_invalid=False, guidance="", qr=None, deadline=None):
+        if problem.code == 60020 and login_invalid:
+            title = "可信 IP 失效 · 更新可信 IP 失败"
+            guidance = guidance or "请扫码登录后恢复同步。"
+            self.store.record("企微告警", f"{title}（60020）· {guidance}", "warning")
+            text = f"企微拒绝当前出口（60020），管理后台登录不可用。\n{guidance}\n{text}"
+        else:
+            text = f"企微发送失败 · {problem}\n{text}"
+        if qr and (not deadline or deadline <= self.store.clock()):
+            qr, deadline = None, None
+            text += "\n二维码已过期，请在 MP 登录管理页刷新。"
+        sent = self._post(title, text, qr, deadline)
+        if not sent and qr:
+            if "登录管理" not in text:
+                text += "\n请打开 MP 插件登录管理页扫码。"
+            # A slow image probe may have used up the entire QR lifetime.
+            # Explicit image rejection already has one text retry inside PushPlus.send.
+            if deadline <= self.store.clock():
+                sent = self._post(title, text)
+        if not sent or self.conf.site_notify:
+            self._local(title, text)
+        return sent
+
+    def notify(
+        self,
+        event,
+        title,
+        text,
+        *,
+        qr=None,
+        deadline=None,
+        incident="",
+        level="info",
+        record=True,
+        recipient="",
+        login_invalid=False,
+    ):
         if incident and not self.store.incident(incident, self.conf.remind_minutes * 60):
             return
         if record and (event not in ("unchanged", "keepalive", "cc_ok") or event in self.conf.events):
             self.store.record(title, text, level)
         if event not in self.conf.events:
             return
+        # Synchronous command results are delivered by Guard._reply, including their QR.
+        if self.requester and event in (
+            "expired",
+            "reminder",
+            "ip_change",
+            "unchanged",
+            "keepalive",
+            "success",
+            "partial",
+            "failure",
+            "restored",
+        ):
+            return
+        if recipient:
+            problem = self.send_app(recipient, title, text, qr, deadline)
+            if problem:
+                sent = self.fallback(
+                    title, text, problem, login_invalid=login_invalid, qr=qr, deadline=deadline
+                )
+                self.store.record(
+                    "登录通知",
+                    "PushPlus 已接受备用通知" if sent else "已转站内提醒",
+                    "warning" if sent else "error",
+                )
+            else:
+                self.store.record("登录通知", f"{title} · 企微应用已接受")
+                if self.conf.site_notify:
+                    self._local(title, text)
+            return
         sent = self._post(title, text, qr, deadline)
         if self.conf.site_notify or (self.conf.push_enabled and not sent):
             self._local(title, text)
-        if self.conf.wechat_notify:
+        if self.conf.wechat_notify and not qr:
             for user in self.conf.admins:
-                self._wechat(user, title, text)
-
-    def reply(self, user, text, prefer_push):
-        title = "企微可信IP守护"
-        if prefer_push and self._post(title, text):
-            return
-        self._wechat(user, title, text)
-        if prefer_push:
-            self._local(title, text)
+                self.send_app(user, title, text)
 
     def test(self):
         ok = self._post("企微可信IP守护", "PushPlus 个人通知测试")

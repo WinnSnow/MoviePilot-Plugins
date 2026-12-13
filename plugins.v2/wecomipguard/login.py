@@ -52,6 +52,7 @@ class Login:
         self.identity = None
         self.candidate = None
         self.qr = None
+        self.scan_user = ""
         self.verification = None
         self.confirmed = False
         self.batch = 0
@@ -128,7 +129,12 @@ class Login:
         self.store.recovered("expired", "login_error", "keepalive", "qr_error")
         if restored:
             event = "restored" if source == "CookieCloud" else "login"
-            self.notify.notify(event, "企业微信登录已恢复", f"会话来源 · {source}")
+            self.notify.notify(
+                event,
+                "企业微信登录已恢复",
+                f"会话来源 · {source}",
+                recipient=self.scan_user if source == "扫码登录" else "",
+            )
             if self.config.auto_sync:
                 self.recovered()
 
@@ -251,14 +257,37 @@ class Login:
         self._state(LoginState.EXPIRED)
         self.store.status("keepalive", "登录失效")
         initial = "expired" not in self.store.get("incidents")
+        start_scan = self.config.auto_login and not self.store.get("auto_scan_used")
+        if start_scan and self.notify.login_user and "qr" in self.config.events:
+            # Combine expiry and QR into one actionable notification.
+            self.store.record("企业微信需要登录", "管理后台登录失效，准备推送扫码通知", "warning")
+            try:
+                result = self.start()
+            except Cancelled:
+                raise
+            except GuardError:
+                self.notify.notify(
+                    "expired",
+                    "企业微信需要登录",
+                    LOGIN_PAGE,
+                    level="warning",
+                    recipient=self.notify.login_user,
+                    login_invalid=True,
+                    incident="expired",
+                )
+                raise
+            self.store.incident("expired", self.config.remind_minutes * 60)
+            return result
         self.notify.notify(
             "expired" if initial else "reminder",
             "企业微信需要登录",
             LOGIN_PAGE,
             level="warning",
             incident="expired",
+            recipient=self.notify.login_user,
+            login_invalid=True,
         )
-        if self.config.auto_login and not self.store.get("auto_scan_used"):
+        if start_scan:
             return self.start()
         return "登录失效，请使用 /wxlogin 或在管理页扫码"
 
@@ -297,6 +326,8 @@ class Login:
 
     def _new_round(self, batch, refresh=False):
         self._dispose_scan()
+        if batch == 1:
+            self.scan_user = self.notify.login_user
         self._state(LoginState.CHECKING, "正在生成二维码")
         candidate = self._new()
         try:
@@ -312,15 +343,25 @@ class Login:
             self._state(LoginState.WAIT_SCAN)
         self.store.set(auto_scan_used=True)
         self._poll_later()
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started))
-        self.notify.notify(
-            "qr" if batch == 1 and not refresh else "qr_refresh",
-            "企业微信扫码登录",
-            f"第 {batch} 批 · {stamp}\n请使用企业微信扫码并在手机确认。\n{LOGIN_PAGE}",
-            qr=qr,
-            deadline=self.deadline,
-        )
+        text = f"{self.qr_description()}\n{LOGIN_PAGE}"
+        if self.notify.requester:
+            # The directed command reply carries the QR even when routine alerts are disabled.
+            self.store.record("企业微信扫码登录", text)
+        else:
+            self.notify.notify(
+                "qr" if batch == 1 and not refresh else "qr_refresh",
+                "企业微信扫码登录",
+                text,
+                qr=qr,
+                deadline=self.deadline,
+                recipient=self.scan_user,
+                login_invalid=not self.valid,
+            )
         return "已生成登录二维码，" + LOGIN_PAGE
+
+    def qr_description(self):
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started))
+        return f"第 {self.batch} 批 · {stamp}\n请使用企业微信扫码并在手机确认。"
 
     def _expired_qr(self):
         if self.state == LoginState.WAIT_SCAN and self.batch <= self.config.qr_retries:
@@ -351,7 +392,10 @@ class Login:
                     self.verification = Verification(self.deadline)
                     self._state(LoginState.WAIT_VERIFY)
                 self.notify.notify(
-                    "verify", "企业微信需要短信验证", LOGIN_PAGE + "，请在验证页输入短信验证码。"
+                    "verify",
+                    "企业微信需要短信验证",
+                    LOGIN_PAGE + "，请在验证页输入短信验证码。",
+                    recipient=self.scan_user,
                 )
             elif status == "cancelled":
                 self._finish(LoginState.CANCELLED, "手机已取消登录")

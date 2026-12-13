@@ -6,11 +6,12 @@ from app.core.config import settings
 from app.core.event import Event, eventmanager
 from app.db.user_oper import get_current_active_superuser
 from app.plugins import _PluginBase
-from app.schemas.types import EventType, MessageChannel
+from app.schemas.types import EventType
 from fastapi import Depends, HTTPException, Response
 
 from .commands import registration
 from .cookiecloud import CookieCloud
+from .delivery import WeComSender
 from .guard import Guard
 from .ip_manager import diagnose
 from .models import (
@@ -35,7 +36,7 @@ class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = "维护多应用可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 和企微指令。"
     plugin_icon = "Wecom_A.png"
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.3"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"
@@ -67,9 +68,6 @@ class WeComIPGuard(_PluginBase):
     def _site(self, title, text):
         self.systemmessage.put(title=title, message=text, role="plugin")
 
-    def _wechat(self, source, user, title, text):
-        self.post_message(channel=MessageChannel.Wechat, source=source, userid=user, title=title, text=text)
-
     def init_plugin(self, config: dict = None):
         with self._lock:
             self.stop_service()
@@ -91,7 +89,7 @@ class WeComIPGuard(_PluginBase):
                     store,
                     PushPlus(token, conf.timeout),
                     self._site,
-                    lambda user, title, text: self._wechat(conf.wechat_source, user, title, text),
+                    WeComSender(conf),
                 )
                 self._guard = Guard(conf, store, cloud, notify)
                 if upgraded is not config:
@@ -166,6 +164,12 @@ class WeComIPGuard(_PluginBase):
         guard = self._guard
         if event and guard and guard.config.enabled:
             guard.command(event.event_data)
+        elif (
+            event
+            and isinstance(event.event_data, dict)
+            and event.event_data.get("action") == "wecomipguard"
+        ):
+            log_event("企微指令", "插件未启用或初始化失败，未执行", "warning")
 
     def get_api(self):
         return [

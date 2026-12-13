@@ -43,11 +43,12 @@ def test_application_identity_and_agent_resolution():
         identity.resolve("unmapped")
 
 
-def test_detail_fills_missing_agent(monkeypatch):
+@pytest.mark.parametrize("selected", ["1000001", APP_ID])
+def test_detail_fills_missing_agent(monkeypatch, selected):
     identity = catalog({"data": {**DATA, "openapi_app": [{**APP, "agentid": ""}]}})
     client = WeCom(Config())
     monkeypatch.setattr(client, "_details", lambda app_id: {"app": {**APP, "agentid": 1000001}})
-    mapped = client.map_agents(identity, ("1000001",))
+    mapped = client.map_agents(identity, (selected,))
     assert mapped.resolve("1000001").app_id == APP_ID
 
 

@@ -204,9 +204,12 @@ def rig(tmp_path):
 
     def build(browser=None, **opts):
         config = replace(conf, **opts)
-        notifier = Notifications(
-            config, store, Push(), lambda *a: logs.site.append(a), lambda *a: logs.wechat.append(a)
-        )
+
+        def wechat(*args):
+            logs.wechat.append(args)
+            return True
+
+        notifier = Notifications(config, store, Push(), lambda *a: logs.site.append(a), wechat)
         opts = {"browser": browser} if browser else {}
         guard = Guard(
             config,

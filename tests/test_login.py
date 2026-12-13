@@ -92,6 +92,21 @@ def test_qr_expiry_bounded_reminders(rig):
     rig.clock.advance(3600)
     g.login.check()
     assert rig.peer.qrs == 3
+    assert not rig.logs.push
+    assert [row[3].key for row in rig.logs.wechat if row[3]] == ["1", "2", "3"]
+    assert len(rig.logs.wechat) == 4 and "需要登录" in rig.logs.wechat[-1][1]
+    assert rig.logs.wechat[-1][3] is None
+
+
+def test_pushplus_only_without_a_single_application_recipient(rig):
+    g = rig.build(admins=(), wechat_source="")
+    g.login.check()
+    for _ in range(3):
+        rig.drain(g, 120)
+    rig.drain(g, 3600)
+    g.login.check()
+    assert not rig.logs.wechat and rig.peer.qrs == 3
+    assert [row[2].key for row in rig.logs.push if row[2]] == ["1", "2", "3"]
     assert sum("需要登录" in x[0] for x in rig.logs.push) == 2
 
 

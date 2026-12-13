@@ -31,6 +31,7 @@ let fetching = false
 let disposed = false
 let followIp = false
 const history = computed(() => [...(status.value?.history || [])].reverse())
+const lastReply = computed(() => history.value.find(row => row.kind === '企微回复' && row.message.startsWith('/wx')))
 const logs = computed(() => history.value.filter(
   row => filter.value === '全部' || (filter.value === '异常' ? row.level !== 'info' : row.kind.includes(filter.value)),
 ))
@@ -328,7 +329,7 @@ onBeforeUnmount(() => {
         <template v-else-if="current === '运行记录'">
           <div class="wg-row wg-heading">
             <h3>运行记录 · {{ logs.length }}</h3>
-            <select v-model="filter" aria-label="筛选运行记录"><option v-for="s in ['全部','异常','登录','IP','CookieCloud']" :key="s">{{ s }}</option></select>
+            <select v-model="filter" aria-label="筛选运行记录"><option v-for="s in ['全部','异常','企微','登录','IP','CookieCloud']" :key="s">{{ s }}</option></select>
           </div>
           <p v-if="!logs.length" class="wg-empty">暂无匹配的记录</p>
           <div v-for="(row, i) in logs" :key="i" class="wg-log">
@@ -348,9 +349,22 @@ onBeforeUnmount(() => {
               </div>
             </template>
             <template v-else-if="current === '通知设置'">
-              <p>PushPlus · {{ status.health?.push || (status.push_enabled ? '待测试' : '未开启') }}</p>
-              <p class="wg-hint">在插件配置中设置个人 Token、企微来源、管理员 UserID 和通知事件。</p>
-              <button :disabled="isDisabled" @click="act('test')">测试通知</button>
+              <div class="wg-row">
+                <b>企微应用</b>
+                <button class="wg-link" @click="filter = '企微'; select('运行记录')">查看企微记录 <Icon name="arrow"/></button>
+              </div>
+              <p>{{ status.wechat_configured ? status.health?.wechat || '等待首次发送' : '请先配置企微消息来源和管理员 UserID' }}</p>
+              <div v-if="lastReply" class="wg-log">
+                <div class="wg-line"><i :class="lastReply.level === 'info' ? 'ok' : 'wait'"/><b>最近指令回复</b><time>{{ stamp(lastReply.at, true) }}</time></div>
+                <p>{{ lastReply.message }}</p>
+              </div>
+              <p class="wg-hint">在企微应用发送 /wxstatus 测试收发。这里显示接口回执，手机收件情况请在应用内确认。</p>
+              <div class="wg-row">
+                <b>PushPlus</b>
+                <button :disabled="isDisabled || !status.push_enabled" @click="act('test')">测试 PushPlus</button>
+              </div>
+              <p>{{ status.push_enabled ? status.health?.push || '待测试' : '未开启' }}</p>
+              <p class="wg-hint">企微发送失败时转个人 PushPlus。可信 IP 与后台登录同时失效时，提醒扫码登录。备用推送失败请查看 MP 站内消息。</p>
             </template>
             <p v-else class="wg-hint">点击「打开配置」，进入高级设置检测公网 IP、恢复国内默认查询源或调整任务周期。</p>
           </div>

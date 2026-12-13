@@ -144,7 +144,7 @@ function save() {
     </template>
     <template v-if="current === '通知设置'">
       <section class="wg-panel">
-        <label class="wg-row wg-switch"><span><b>PushPlus 个人通知</b><small>二维码和验证提醒仅发给 Token 所属个人。</small></span>
+        <label class="wg-row wg-switch"><span><b>PushPlus 个人通知</b><small>企微回复失败时，备用通知只发给 Token 所属个人。</small></span>
           <input type="checkbox" role="switch" v-model="model.push_enabled"/>
         </label>
         <template v-if="model.push_enabled">
@@ -153,18 +153,19 @@ function save() {
             <input v-model.trim="model.push_token" type="password" autocomplete="new-password"
                    :placeholder="model.push_reuse ? '未找到现有配置时使用' : '填写个人 Token'"/>
           </label>
-          <button type="button" :disabled="busy" @click="emit('action','test')">测试已保存的通知</button>
+          <button type="button" :disabled="busy" @click="emit('action','test')">测试已保存的 PushPlus</button>
         </template>
         <label class="wg-row wg-switch">同时发送 MP 站内通知<input type="checkbox" role="switch" v-model="model.site_notify"/></label>
       </section>
       <section class="wg-panel">
-        <h3>企业微信回调</h3>
+        <h3>企业微信指令与回复</h3>
         <div class="wg-fields">
           <label class="wg-field">企微消息来源<input v-model.trim="model.wechat_source" placeholder="MP 中的通知渠道名称"/></label>
           <label class="wg-field">管理员 UserID<input v-model="admins" placeholder="以逗号分隔个人 UserID"/></label>
         </div>
-        <p class="wg-hint">同时配置来源和管理员后才会处理 /wx 指令。发送 /wxhelp 查看帮助。</p>
-        <label class="wg-row wg-switch">向已配置的个人管理员发送企微通知<input type="checkbox" role="switch" v-model="model.wechat_notify"/></label>
+        <p class="wg-hint">来源填写 MP 中已启用的企微自建应用渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。发送 /wxhelp 查看帮助。</p>
+        <p class="wg-hint">单管理员时，自动登录二维码也优先发到企微。多人时，自动扫码通知走个人 PushPlus。</p>
+        <label class="wg-row wg-switch"><span>额外发送日常企微通知<small>发给已配置的管理员。关闭后仍会回复指令。</small></span><input type="checkbox" role="switch" v-model="model.wechat_notify"/></label>
       </section>
       <section class="wg-panel">
         <h3>通知事件</h3>

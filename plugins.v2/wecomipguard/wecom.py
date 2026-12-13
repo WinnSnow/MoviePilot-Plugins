@@ -304,7 +304,9 @@ class WeCom:
         missing = {v for v in selected if not any(a.matches(v) for a in identity.apps)}
         apps = list(identity.apps)
         for index, app in enumerate(apps):
-            if app.agent_id or not (missing or discover):
+            # Match a managed application to its sending AgentID even if the
+            # user selected the longer administrative ID in the UI.
+            if app.agent_id or not (missing or discover or app.app_id in selected):
                 continue
             try:
                 data = self._details(app.app_id)

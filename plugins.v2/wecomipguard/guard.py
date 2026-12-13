@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from threading import Lock
 
-from .commands import HELP, CommandGate
+from .commands import COMMAND_NAMES, HELP, CommandGate
 from .ip_manager import IPManager, detect
 from .login import LOGIN_PAGE, Login
 from .models import (
@@ -16,6 +16,7 @@ from .models import (
     GuardError,
     IdentityError,
     LoginExpired,
+    LoginState,
     NetworkError,
     ProtocolError,
     mask,
@@ -95,6 +96,7 @@ class Guard:
         self.detector = detector
         self.scheduler = Scheduler(self._unexpected, monotonic, clock)
         self.ip_progress = ""
+        self.checked_agents = set()
         self.ip = IPManager(store, self.scheduler.stopping.is_set, self._progress)
         self.login = Login(
             config, store, cloud, notify, self.scheduler, self._resume, clock=clock, **login_options
@@ -182,6 +184,7 @@ class Guard:
                 "cloud_configured": self.cloud.configured,
                 "cloud_enabled": self.config.cc_enabled,
                 "push_enabled": self.config.push_enabled,
+                "wechat_configured": bool(self.config.wechat_source and self.config.admins),
                 "events": EVENTS,
                 "poll_seconds": self.config.poll_seconds,
                 "last_action": self.last_action,
@@ -201,6 +204,7 @@ class Guard:
         accepted = self.gate.accept(data)
         if accepted:
             name, user = accepted
+            log_event("企微指令", f"收到 {COMMAND_NAMES[name]}，来源和管理员已核对")
             return self.submit(name, user=user)
         return False
 
@@ -219,7 +223,9 @@ class Guard:
         callback = partial(
             self._execute, name, user=user, app_id=app_id, nonce=nonce, code=code, serial=serial
         )
-        if not self.scheduler.schedule("manual_" + name, callback):
+        # The command gate handles replay. Distinct users must each receive their own answer.
+        key = f"command_{serial}" if user else "manual_" + name
+        if not self.scheduler.schedule(key, callback):
             return 0
         return serial
 
@@ -245,14 +251,17 @@ class Guard:
     def _execute(self, name, *, attempt=0, **kwargs):
         if self.scheduler.stopping.is_set():
             return
+        self.checked_agents.clear()
         title = IP_TITLES.get(name)
         if title:
             if attempt:
                 title += f"（第 {attempt} 次重试）"
             self._progress(f"{title}，正在查询公网 IPv4")
+        self.notify.requester = kwargs.get("user", "")
         try:
             self._perform(name, title, attempt, **kwargs)
         finally:
+            self.notify.requester = ""
             if title:
                 self.ip_progress = ""
 
@@ -264,6 +273,7 @@ class Guard:
         self, name, title, attempt, *, startup=False, app_id="", nonce="", code="", user="", serial=0
     ):
         group = task_key(name, app_id)
+        prior_qr = self.login.qr
         success = True
         level = "info"
         try:
@@ -283,8 +293,10 @@ class Guard:
             if isinstance(exc, NetworkError):
                 self._retry(name, attempt, app_id)
             text = str(exc) if isinstance(exc, GuardError) else "任务执行异常，请查看运行记录"
-            if name not in ("periodic_cloud", "verify", "test_cloud", "sync") and not isinstance(
-                exc, AppNetworkError
+            if (
+                not user
+                and name not in ("periodic_cloud", "verify", "test_cloud", "sync")
+                and not isinstance(exc, AppNetworkError)
             ):
                 self._unexpected(group, exc, record=not title)
         if title:
@@ -299,9 +311,102 @@ class Guard:
                 "at": int(self.clock()),
             }
         if user:
-            self.notify.reply(
-                user, text, not self.login.valid or bool(self.ip.pending(self.config.agent_ids))
+            self._reply(name, user, text, prior_qr, level)
+
+    def _reply(self, name, user, text, prior_qr, level):
+        command = COMMAND_NAMES[name]
+        title = f"企微可信IP守护 · {command}"
+        self.store.record("企微指令", f"{command} 执行结果\n{text}", level)
+        waiting = self.login.state == LoginState.WAIT_SCAN and self.clock() < self.login.deadline
+        include_qr = name in ("login", "qr") or self.login.qr is not prior_qr
+        qr = self.login.qr if waiting and include_qr else None
+        if qr:
+            text += f"\n{self.login.qr_description()}"
+        elif self.login.state == LoginState.WAIT_SCAN and not waiting:
+            text += "\n二维码已过期，请用 /wxqr 刷新。"
+        error = self.notify.send_app(user, title, text, qr, self.login.deadline if qr else None)
+        if not error:
+            self.store.record(
+                "企微回复", f"{command} · 企微应用已接受" + ("文字和二维码" if qr else "文字")
             )
+            return
+
+        guidance = ""
+        if error.code == 60020:
+            if not self.login.valid:
+                guidance = self._login_guidance(name)
+                if (
+                    not qr
+                    and self.login.state == LoginState.WAIT_SCAN
+                    and self.clock() < self.login.deadline
+                ):
+                    qr = self.login.qr
+                    text += f"\n{self.login.qr_description()}"
+                if LOGIN_PAGE not in text:
+                    text += f"\n{LOGIN_PAGE}"
+            elif name != "ip" and self.config.auto_sync and self.config.agent_ids:
+                self._resume()
+                text += "\n已安排重新核对选中应用的可信 IP。"
+            elif name == "ip":
+                self._schedule_recheck()
+        sent = self.notify.fallback(
+            title,
+            f"{command}\n{text}",
+            error,
+            login_invalid=not self.login.valid,
+            guidance=guidance,
+            qr=qr,
+            deadline=self.login.deadline if qr else None,
+        )
+        self.store.record(
+            "企微回复",
+            f"{command} · " + ("PushPlus 已接受备用通知" if sent else "备用推送未成功，请查看 MP 站内提醒"),
+            "warning" if sent else "error",
+        )
+
+    def _login_guidance(self, name):
+        if self.login.state == LoginState.WAIT_CONFIRM:
+            return "已扫码，请在手机上确认登录。"
+        if self.login.state == LoginState.WAIT_VERIFY:
+            return "请在 MP 登录管理页完成短信验证。"
+        if self.login.state == LoginState.VERIFYING:
+            return "已提交验证，正在确认登录。"
+        if name == "cancel" or self.store.get("paused"):
+            return "已暂停本轮登录。需要时请发送 /wxlogin 重新登录。"
+        if (
+            name not in ("login", "qr", "check")
+            and self.config.auto_login
+            and not self.login.active
+            and not self.store.get("auto_scan_used")
+        ):
+            try:
+                self.login.start()
+            except Cancelled:
+                raise
+            except Exception:
+                self.store.record("扫码登录", "获取二维码失败，请手动重试", "warning")
+        if self.login.state == LoginState.WAIT_SCAN and self.clock() < self.login.deadline:
+            return "请扫码登录后恢复同步。"
+        return "请发送 /wxlogin 或在 MP 登录管理页扫码登录。"
+
+    def _schedule_recheck(self):
+        if not self.notify.blocked_users:
+            return
+        if getattr(self.notify.wechat, "agent_id", "") not in self.checked_agents:
+            return
+        if self.scheduler.schedule("wechat_recheck", self._recheck, delay=60):
+            self.store.record("企微回复", "可信 IP 已核对，60 秒后确认应用发送能力")
+
+    def _recheck(self):
+        for user in tuple(self.notify.blocked_users):
+            error = self.notify.send_app(user, "企微可信IP守护", "可信 IP 已核对，企微应用消息发送已恢复。")
+            self.notify.blocked_users.discard(user)
+            if error:
+                self.store.record(
+                    "企微回复", "恢复确认失败，请核对企微渠道与实际出口，本轮不再重试", "warning"
+                )
+            else:
+                self.store.record("企微回复", "企微应用已接受恢复确认消息")
 
     def _dispatch(self, name, startup, app_id, nonce, code):
         if name == "help":
@@ -445,6 +550,9 @@ class Guard:
         )
         for item in result.ok:
             self.scheduler.cancel("retry_app_" + item)
+            agent = identity.resolve(item).agent_id
+            if agent:
+                self.checked_agents.add(agent)
         if result.failed:
             self.notify.notify(
                 "partial" if result.ok else "failure",
@@ -461,6 +569,7 @@ class Guard:
             if result.changed or resolved:
                 title = "企业微信可信 IP 更新成功" if result.changed else "企业微信可信 IP 已恢复一致"
                 self.notify.notify("success", title, text, record=False)
+        self._schedule_recheck()
         if result.expired:
             self.login.check()
         elif result.network:

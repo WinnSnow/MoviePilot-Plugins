@@ -3,6 +3,8 @@
 import time
 from threading import Lock
 
+from .storage import log_event
+
 COMMANDS = {
     "/wxlogin": ("login", "发起扫码登录"),
     "/wxqr": ("qr", "刷新并推送二维码"),
@@ -16,6 +18,7 @@ COMMANDS = {
     "/wxhelp": ("help", "查看指令帮助"),
 }
 HELP = "\n".join(f"{cmd}  {desc}" for cmd, (_, desc) in COMMANDS.items())
+COMMAND_NAMES = {action: cmd for cmd, (action, _) in COMMANDS.items()}
 
 
 def registration(event):
@@ -41,15 +44,22 @@ class CommandGate:
     def accept(self, data):
         if not isinstance(data, dict) or data.get("action") != "wecomipguard":
             return None
+        cmd = data.get("command")
+        if not isinstance(cmd, str) or cmd not in COMMANDS:
+            return None
         channel = data.get("channel")
         if getattr(channel, "value", channel) not in ("微信", "Wechat"):
             return None
         source = self.config.wechat_source
         user = str(data.get("user") or "")
-        if not source or data.get("source") != source or user not in self.config.admins:
+        if not source or data.get("source") != source:
+            log_event("企微指令", f"{cmd} 来源不匹配，请核对 MP 通知渠道名称", "warning")
             return None
-        cmd = data.get("command")
-        if not isinstance(cmd, str) or cmd not in COMMANDS or data.get("arg_str"):
+        if user not in self.config.admins:
+            log_event("企微指令", f"{cmd} 未匹配已配置的管理员 UserID", "warning")
+            return None
+        if data.get("arg_str"):
+            log_event("企微指令", f"{cmd} 仅接受无参数指令", "warning")
             return None
         msgid = data.get("message_id") or data.get("msgid") or data.get("original_message_id")
         key = (source, user, str(msgid) if msgid else cmd)
@@ -57,6 +67,7 @@ class CommandGate:
             now = self.clock()
             self.seen = {k: v for k, v in self.seen.items() if v > now}
             if key in self.seen:
+                log_event("企微指令", f"{cmd} 已忽略重复回调")
                 return None
             self.seen[key] = now + (600 if msgid else 8)
         return COMMANDS[cmd][0], user

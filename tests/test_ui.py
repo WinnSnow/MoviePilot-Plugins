@@ -267,3 +267,30 @@ def test_sync_button_progress_result_logs_and_error(rig, ui):
     panel.get_by_text("查询结果不一致", exact=False).wait_for()
     assert "wg-warn" in panel.get_attribute("class") and len(rig.peer.posts) == 2
     assert button.is_enabled()
+
+
+def test_application_receipts_on_phone(rig, ui):
+    from test_commands import event
+    from wecomipguard.delivery import DeliveryError
+
+    def blocked(*args):
+        raise DeliveryError("可信 IP 失效（60020）", 60020)
+
+    page, plugin = ui
+    g = plugin._guard = rig.build()
+    g.notify.wechat = blocked
+    g.command(event("/wxstatus"))
+    rig.drain(g)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("mount('Page')")
+    page.get_by_role("button", name="通知设置", exact=True).click()
+    page.get_by_text("可信 IP 失效（60020）", exact=True).wait_for()
+    page.get_by_text("/wxstatus · PushPlus 已接受备用通知", exact=True).wait_for()
+    screenshot(page, "replies")
+    page.get_by_role("button", name="查看企微记录").click()
+    assert page.get_by_label("筛选运行记录").input_value() == "企微"
+    assert "/wxstatus 执行结果" in page.locator(".wg-body").inner_text()
+    assert "登录管理" not in page.locator(".wg-log").first.inner_text()
+    for width in (320, 390, 960):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.locator(".wg-body").evaluate("el=>el.scrollWidth <= el.clientWidth + 1")

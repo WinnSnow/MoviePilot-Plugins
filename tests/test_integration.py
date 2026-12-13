@@ -1,6 +1,7 @@
 """Local loopback HTTP integration for the real requests clients and all response parsers."""
 
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from app.schemas.types import MessageChannel
 from fastapi import Response
 from test_cookiecloud import encrypted_document
 from wecomipguard import WeComIPGuard
@@ -28,6 +30,11 @@ def local_peers(monkeypatch):
         raw=["1.1.1.1", "9.9.9.9"],
         calls=[],
         push=[],
+        push_status=200,
+        receipts={},
+        application=[],
+        tokens=0,
+        uploads=0,
         writes=[],
         cc_enabled=True,
         logins=0,
@@ -61,10 +68,51 @@ def local_peers(monkeypatch):
             env.calls.append((host, self.command, path))
             if host != "work.weixin.qq.com":
                 assert not cookies
+                if host == "qyapi.weixin.qq.com":
+                    assert not self.headers.get("Authorization")
+                    if path == "/cgi-bin/gettoken":
+                        assert self.command == "GET" and not body
+                        assert query == {"corpid": ["ww-test"], "corpsecret": ["app-test-only"]}
+                        env.tokens += 1
+                        op = "gettoken"
+                        receipt = {
+                            "errcode": 0,
+                            "access_token": f"local-token-{env.tokens}",
+                            "expires_in": 7200,
+                        }
+                    else:
+                        assert self.command == "POST"
+                        assert query.pop("access_token") == [f"local-token-{env.tokens}"]
+                        if path == "/cgi-bin/media/upload":
+                            assert query == {"type": ["image"]}
+                            assert self.headers.get_content_type() == "multipart/form-data"
+                            assert b'name="media"; filename="login.png"' in body
+                            assert b"Content-Type: image/png" in body and PNG in body
+                            env.uploads += 1
+                            op = "upload"
+                            receipt = {"errcode": 0, "type": "image", "media_id": "local-media-only"}
+                        else:
+                            assert path == "/cgi-bin/message/send" and not query
+                            doc = json.loads(body)
+                            assert doc["touser"] == "tester" and doc["agentid"] == 1000007
+                            op = doc["msgtype"]
+                            assert op in ("image", "text") and set(doc) == {
+                                "touser",
+                                "agentid",
+                                "msgtype",
+                                op,
+                            }
+                            if op == "image":
+                                assert doc[op] == {"media_id": "local-media-only"}
+                            env.application.append(doc)
+                            receipt = {"errcode": 0, "msgid": "accepted"}
+                    if env.receipts.get(op):
+                        receipt = env.receipts[op].pop(0)
+                    return self.respond(receipt)
                 if host == "www.pushplus.plus":
                     assert path == "/send"
                     env.push.append(json.loads(body))
-                    return self.respond({"code": 200})
+                    return self.respond({"code": env.push_status})
                 if host == "cloud.test":
                     assert self.command == "GET" and path == "/cookiecloud/get/myid"
                     assert not body and "secret" not in url.query
@@ -168,7 +216,11 @@ def local_peers(monkeypatch):
         original = request.url
         u = urlsplit(original)
         assert u.scheme == "https"
-        if u.hostname in env.routes:
+        if u.hostname in env.routes or u.hostname in (
+            "work.weixin.qq.com",
+            "qyapi.weixin.qq.com",
+            "www.pushplus.plus",
+        ):
             assert not kwargs.get("proxies")
         request.headers["X-Test-Host"] = u.hostname
         request.url = f"http://127.0.0.1:{httpd.server_port}" + u.path + ("?" + u.query if u.query else "")
@@ -355,3 +407,229 @@ def test_http_scan_sms_and_pending_resume(rig, local_peers):
         for key in ["012345", "one-use", "transaction", "wwrtx.sid", "round-id", nonce]
     )
     g.stop()
+
+
+@pytest.fixture
+def application_plugin(rig, tmp_path, local_peers, monkeypatch):
+    """Exercise the plugin entry point, MP channel selection and real HTTP clients together."""
+    config = {
+        "WECHAT_ADMINS": " owner, tester ",
+        "WECHAT_APP_ID": "1000007",
+        "WECHAT_CORPID": "ww-test",
+        "WECHAT_APP_SECRET": "app-test-only",
+    }
+    channels = [
+        SimpleNamespace(name="未指定渠道", enabled=True, type="wechat", config={}),
+        SimpleNamespace(name="单测应用", enabled=False, type="wechat", config={}),
+        SimpleNamespace(name="单测应用", enabled=True, type="other", config={}),
+        SimpleNamespace(name="单测应用", enabled=True, type="wechat", config=config),
+    ]
+    service = SimpleNamespace(get_notification_configs=lambda: channels)
+    monkeypatch.setitem(sys.modules, "app.helper.service", SimpleNamespace(ServiceConfigHelper=service))
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setattr(Guard, "start", lambda self: None)
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "wechat_source": "单测应用",
+            "admins": ["tester"],
+            "agent_ids": ["1000007"],
+            "cc_enabled": False,
+            "browser_check": False,
+            "push_reuse": False,
+            "push_token": "local-push-only",
+            "site_notify": False,
+            "ip_sources": ["https://first.test", "https://second.test"],
+        }
+    )
+    assert plugin.get_state()
+    g = plugin._guard
+    g.clock = g.monotonic = g.login.clock = g.store.clock = g.gate.clock = rig.clock
+    g.scheduler.clock = g.scheduler.wall = g.notify.push.clock = rig.clock
+    g.notify.wechat.clock = g.notify.wechat.monotonic = rig.clock
+    commands = {item["cmd"]: item["data"] for item in plugin.get_command()}
+
+    def send(cmd, **overrides):
+        data = dict(commands[cmd], channel=MessageChannel.Wechat, source="单测应用", user="tester")
+        data.update(overrides)
+        plugin.command_action(SimpleNamespace(event_data=data))
+        rig.drain(g)
+
+    yield SimpleNamespace(send=send, plugin=plugin, guard=g, config=config, channels=channels)
+    plugin.close()
+
+
+def test_application_status_qr_refresh_and_mp_event_contract(application_plugin, local_peers, caplog):
+    host, env = application_plugin, local_peers
+    caplog.set_level("INFO", logger="wecomipguard")
+    host.send("/wxstatus", source=None)
+    host.send("/wxstatus", user="stranger")
+    host.send("/wxcode", arg_str="999999")
+    assert not env.calls and "来源不匹配" in caplog.text and "管理员 UserID" in caplog.text
+    host.send("/wxstatus")
+    host.send("/wxstatus")
+    assert len(env.application) == 1 and "忽略重复回调" in caplog.text
+    assert (
+        "/wxstatus" in env.application[0]["text"]["content"]
+        and "待同步 1 个" in env.application[0]["text"]["content"]
+    )
+    assert "收到 /wxstatus" in caplog.text and "/wxstatus 执行结果" in caplog.text
+    assert "/wxstatus · 企微应用已接受文字" in caplog.text
+    host.send("/wxlogin")
+    host.send("/wxlogin", message_id="different")
+    assert env.logins == 1 and env.uploads == 2
+    host.send("/wxqr")
+    assert env.logins == 2 and env.uploads == 3 and env.tokens == 1
+    assert [item["msgtype"] for item in env.application] == [
+        "text",
+        "text",
+        "image",
+        "text",
+        "image",
+        "text",
+        "image",
+    ]
+    assert not env.push and not host.plugin.messages and not host.plugin.inbox
+    assert host.guard.status()["health"]["wechat"] == "正常"
+    logs = caplog.text + host.guard.store.path.read_text()
+    for hidden in (
+        "999999",
+        "local-token-",
+        "app-test-only",
+        "local-media-only",
+        "local-push-only",
+        "round-id",
+        "qrctx",
+        "qrcode_key",
+        "https://",
+    ):
+        assert hidden not in logs
+
+
+@pytest.mark.parametrize(
+    ("stage", "cmd"),
+    [("gettoken", "/wxstatus"), ("text", "/wxip"), ("upload", "/wxlogin"), ("image", "/wxqr")],
+)
+def test_both_unavailable_pushplus_qr_and_command_result(
+    application_plugin, local_peers, stage, cmd, caplog
+):
+    host, env = application_plugin, local_peers
+    caplog.set_level("INFO", logger="wecomipguard")
+    env.receipts[stage] = [{"errcode": 60020, "errmsg": "test-only-private-address 8.8.8.8"}]
+    host.send(cmd)
+    assert not env.writes and env.logins == 1 and host.guard.login.state == LoginState.WAIT_SCAN
+    (msg,) = env.push
+    assert msg["title"] == "可信 IP 失效 · 更新可信 IP 失败"
+    assert msg["template"] == "html" and "topic" not in msg
+    for field in (cmd, "扫码登录", "60020", "登录管理", "第 1 批", "round-id", "<img"):
+        assert field in msg["content"]
+    assert msg["content"].count("登录管理") == 1
+    assert int(msg["timestamp"]) == host.guard.login.deadline * 1000
+    assert "PushPlus 已接受备用通知" in caplog.text and "企微应用已接受" not in caplog.text
+    assert "60020" in host.guard.status()["health"]["wechat"]
+    for hidden in (
+        "8.8.8.8",
+        "test-only-private-address",
+        "app-test-only",
+        "local-token-",
+        "local-media-only",
+    ):
+        assert hidden not in caplog.text + str(env.push) + str(host.guard.status()["history"])
+    assert "round-id" not in caplog.text + host.guard.store.path.read_text()
+
+
+def test_automatic_expiry_and_both_down_recovery(application_plugin, local_peers, rig):
+    host, env = application_plugin, local_peers
+    g = host.guard
+    g.store.save_session(rig.cookie("bad"), "")
+    env.receipts["text"] = [{"errcode": 60020}] * 3
+    g.login.check()
+    assert env.logins == 1 and len(env.push) == 1 and env.push[0]["template"] == "html"
+    assert "更新可信 IP 失败" in env.push[0]["title"]
+    env.qr_stage = "QRCODE_SCAN_SUCC"
+    rig.drain(g, 2)
+    assert g.login.state == LoginState.WAIT_VERIFY and "短信验证" in env.push[-1]["content"]
+    assert env.push[-1]["template"] == "txt"
+    g.submit("verify", nonce=g.login.public()["verification"]["nonce"], code="012345")
+    rig.drain(g)
+    assert g.login.valid and not g.status()["pending"] and len(env.writes) == 1
+    assert g.scheduler.queued("wechat_recheck")
+    rig.drain(g, 59)
+    assert len(env.application) == 3
+    rig.drain(g, 1)
+    assert "已恢复" in env.application[-1]["text"]["content"]
+    assert g.status()["health"]["wechat"] == "正常"
+    rig.drain(g, 3600)
+    assert len(env.application) == 4 and not g.scheduler.queued("wechat_recheck")
+
+
+def test_channel_errors_and_incomplete_receipts_never_claim_success(application_plugin, local_peers):
+    host, env = application_plugin, local_peers
+    env.receipts["text"] = [{"errcode": 0, "invaliduser": "tester"}, {"errmsg": "no code"}]
+    host.send("/wxstatus")
+    host.send("/wxhelp")
+    host.channels.append(host.channels[-1])
+    host.send("/wxcode")
+    assert len(env.application) == 2
+    assert len(env.push) == 3 and not env.logins and not env.writes
+    assert "无效" in env.push[0]["content"] and "回执" in env.push[1]["content"]
+    assert "渠道名称" in env.push[2]["content"]
+    assert all("可信 IP 失效" not in str(msg) for msg in env.push)
+
+
+def test_token_rejected_bounded_refresh_and_reuse(application_plugin, local_peers, rig):
+    host, env = application_plugin, local_peers
+    env.receipts["text"] = [{"errcode": 42001}, {"errcode": 0}, {"errcode": 40014}, {"errcode": 40014}]
+    host.send("/wxstatus")
+    assert env.tokens == 2 and not env.push
+    host.send("/wxhelp")
+    assert env.tokens == 3 and len(env.push) == 1 and len(env.application) == 4
+    host.send("/wxcode")
+    assert env.tokens == 4 and len(env.application) == 5
+    rig.clock.advance(7200)
+    host.send("/wxstatus")
+    assert env.tokens == 5 and len(env.application) == 6
+
+
+def test_all_delivery_channels_fail_mp_inbox_and_history(application_plugin, local_peers, caplog):
+    host, env = application_plugin, local_peers
+    env.receipts["text"] = [{"errcode": 60020}]
+    env.push_status = 500
+    host.send("/wxcheck")
+    (notice,) = host.plugin.inbox
+    assert "可信 IP 失效" in notice["title"] and "扫码登录" in notice["message"]
+    assert "/wxcheck" in notice["message"] and "登录管理" in notice["message"]
+    assert "round-id" not in str(notice)
+    assert "备用推送未成功" in host.guard.status()["history"][-1]["message"]
+    assert "PushPlus 未接受" in caplog.text
+
+
+@pytest.mark.parametrize("selected", ["1000007", "5629500000000001"])
+def test_application_ip_command_check_live_list_recovery(application_plugin, local_peers, rig, selected):
+    from dataclasses import replace
+
+    host, env = application_plugin, local_peers
+    g = host.guard
+    g.config = replace(g.config, agent_ids=(selected,))
+    g.store.save_session(rig.cookie("test-only"), "")
+    g.login.check(startup=True)
+    env.receipts["text"] = [{"errcode": 60020}]
+    host.send("/wxip")
+    assert len(env.writes) == 1 and g.scheduler.queued("wechat_recheck")
+    assert "已更新 1 个" in env.push[0]["content"] and not env.logins
+    rig.drain(g, 60)
+    assert len(env.application) == 2 and "发送已恢复" in env.application[-1]["text"]["content"]
+    host.send("/wxip")
+    assert len(env.writes) == 1 and "无需更新" in env.application[-1]["text"]["content"]
+
+
+def test_invalid_image_receipt_falls_back_to_pushplus_once(application_plugin, local_peers):
+    host, env = application_plugin, local_peers
+    env.receipts["upload"] = [{"errcode": 0, "type": "image"}]
+    host.send("/wxlogin")
+    assert len(env.application) == 1 and env.uploads == 1
+    assert "未确认二维码图片上传" in env.push[0]["content"] and env.push[0]["template"] == "html"
+    assert "可信 IP 失效" not in env.push[0]["title"]
