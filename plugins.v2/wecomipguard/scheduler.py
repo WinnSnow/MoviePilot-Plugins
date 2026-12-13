@@ -39,6 +39,10 @@ class Scheduler:
             self.jobs.pop(name, None)
             self.cv.notify()
 
+    def queued(self, *names):
+        with self.cv:
+            return any(name in self.jobs for name in names)
+
     def start(self):
         with self.cv:
             if self.thread or self.stopping.is_set():

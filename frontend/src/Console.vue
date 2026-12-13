@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { version } from '../package.json'
 import Icon from './Icon.vue'
+import IpActivity from './IpActivity.vue'
 import Settings from './Settings.vue'
 import { addresses, root, stamp, tabs, unwrap, type Api, type Config, type Status, type Tab } from './types'
 import './guard.css'
@@ -14,6 +15,10 @@ const fault = ref('')
 const message = ref('')
 const recentId = ref(0)
 const busy = ref(false)
+const ipRequest = ref<'sending' | 'accepted' | ''>('')
+const ipError = ref('')
+const ipProgress = computed(() => ipRequest.value === 'sending' ? '正在提交 IP 任务…'
+  : status.value?.ip_progress || (ipRequest.value ? '已提交，正在获取同步进度…' : ''))
 const reveal = ref(false)
 const verifying = ref('')
 const now = ref(0)
@@ -24,6 +29,7 @@ let timer = 0
 let clock = 0
 let fetching = false
 let disposed = false
+let followIp = false
 const history = computed(() => [...(status.value?.history || [])].reverse())
 const logs = computed(() => history.value.filter(
   row => filter.value === '全部' || (filter.value === '异常' ? row.level !== 'info' : row.kind.includes(filter.value)),
@@ -32,7 +38,7 @@ const managed = computed(() => Object.entries(status.value?.apps || {}))
 const login = computed(() => status.value?.login)
 const remaining = computed(() => Math.max(0, Math.ceil((login.value?.expires || 0) - now.value)))
 const isDisabled = computed(() => !status.value?.enabled || busy.value)
-const loading = computed(() => !!status.value?.scheduler?.running || busy.value)
+const loading = computed(() => !!status.value?.scheduler?.running || busy.value || !!ipProgress.value)
 const summary = computed(() => {
   const s = status.value
   if (!s) return []
@@ -51,10 +57,15 @@ const options: [string, string, string][] = [
 ]
 
 function select(tab: Tab) {
+  followIp = false
   current.value = tab
   verifying.value = ''
   reveal.value = false
   if (body.value) body.value.scrollTop = 0
+}
+function showIpLogs() {
+  filter.value = 'IP'
+  select('运行记录')
 }
 function refreshAfter(ms: number) {
   clearTimeout(timer)
@@ -63,6 +74,7 @@ function refreshAfter(ms: number) {
 async function refresh() {
   if (fetching || disposed) return
   fetching = true
+  const afterSubmit = ipRequest.value === 'accepted'
   try {
     const data: Status = unwrap(await props.api.get(root + '/status'))
     if (disposed) return
@@ -71,6 +83,7 @@ async function refresh() {
     received = performance.now()
     now.value = data.server_time
     status.value = data
+    if (afterSubmit) ipRequest.value = ''
     fault.value = data.error || ''
     if (recentId.value && data.last_action?.id === recentId.value) {
       message.value = data.last_action.message
@@ -86,8 +99,18 @@ async function refresh() {
 }
 async function act(action: string, app_id = '') {
   if (isDisabled.value) return
+  const ipTask = ['ip', 'retry', 'preview'].includes(action)
+  if (ipTask && ipProgress.value) return
   if (action === 'logout' && !window.confirm('清除插件本地登录并暂停自动恢复？已保存的白名单记录将保留。')) return
   if (['login', 'qr'].includes(action)) select('登录管理')
+  if (ipTask) {
+    followIp = true
+    ipError.value = ''
+    ipRequest.value = 'sending'
+    message.value = ''
+    recentId.value = 0
+    if (action === 'retry' && body.value) body.value.scrollTop = 0
+  }
   busy.value = true
   try {
     let result
@@ -98,15 +121,33 @@ async function act(action: string, app_id = '') {
     } else {
       result = unwrap(await props.api.post(root + '/action', { action, app_id }))
     }
-    message.value = result.message
-    recentId.value = result.id || 0
+    if (ipTask) {
+      ipRequest.value = result.success ? 'accepted' : ''
+      if (!result.success) ipError.value = result.message || 'IP 任务提交失败，请重试。'
+    } else {
+      message.value = result.message
+      recentId.value = result.id || 0
+    }
     refreshAfter(250)
   } catch {
-    message.value = '操作请求失败，请刷新后重试。'
+    if (ipTask) {
+      ipRequest.value = ''
+      ipError.value = 'IP 任务请求失败，请刷新后检查运行记录。'
+    } else message.value = '操作请求失败，请刷新后重试。'
   } finally {
     busy.value = false
   }
 }
+watch(ipProgress, progress => {
+  if (!followIp) return
+  const viewport = body.value
+  const card = viewport?.querySelector('.wg-ip-activity')
+  if (viewport && card) {
+    const offset = card.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom
+    if (offset > 0) viewport.scrollTop += offset + 12
+  }
+  if (!progress) followIp = false
+}, { flush: 'post' })
 watch(() => login.value?.verification?.nonce, () => { verifying.value = '' })
 onMounted(() => {
   emit('layout', { maxWidth: '62rem' })
@@ -199,9 +240,11 @@ onBeforeUnmount(() => {
           <div class="wg-actions">
             <button v-for="[key, label, icon] of options" :key="key" type="button"
                     :class="{ 'wg-primary': key === 'ip' }"
-                    :disabled="isDisabled || (['sync','check'].includes(key) && login.active) || (key === 'sync' && !status.cloud_enabled)"
-                    @click="act(key)"><Icon :name="icon"/>{{ label }}</button>
+                    :disabled="isDisabled || (key === 'ip' && !!ipProgress) || (['sync','check'].includes(key) && login.active) || (key === 'sync' && !status.cloud_enabled)"
+                    @click="act(key)"><Icon :name="icon"/>{{ key === 'ip' && ipProgress ? '处理中…' : label }}</button>
           </div>
+          <p role="alert" v-if="ipError" class="wg-note wg-warn">{{ ipError }}</p>
+          <IpActivity :progress="ipProgress" :result="status.ip_result" @logs="showIpLogs"/>
           <div class="wg-clockgrid">
             <span>上次 IP 检查<b>{{ stamp(status.times.ip) }}</b></span>
             <span>上次 Cookie 保活<b>{{ stamp(status.times.keepalive) }}</b></span>
@@ -256,10 +299,12 @@ onBeforeUnmount(() => {
           </div>
           <div class="wg-buttons">
             <button type="button" :disabled="isDisabled || !login?.valid" @click="act('discover')">获取应用</button>
-            <button type="button" :disabled="isDisabled || !login?.valid || !managed.length" @click="act('preview')">更新预览</button>
-            <button type="button" class="wg-primary" :disabled="isDisabled || !managed.length" @click="act('ip')">同步 IP</button>
+              <button type="button" :disabled="isDisabled || !!ipProgress || !login?.valid || !managed.length" @click="act('preview')">更新预览</button>
+              <button type="button" class="wg-primary" :disabled="isDisabled || !!ipProgress || !managed.length" @click="act('ip')">{{ ipProgress ? '处理中…' : '同步 IP' }}</button>
           </div>
-          <p class="wg-hint">只替换插件上次添加并回读通过的地址。展开应用查看当前列表、预览和最近一次写入快照。</p>
+            <p role="alert" v-if="ipError" class="wg-note wg-warn">{{ ipError }}</p>
+            <IpActivity :progress="ipProgress" :result="status.ip_result" @logs="showIpLogs"/>
+            <p class="wg-hint">逐个核对企微白名单。已包含当前公网 IP 时跳过，缺少时才更新并回读。展开应用查看最近一次比对结果。</p>
           <p v-if="!managed.length" class="wg-empty">在插件配置的「应用管理」中勾选要维护的应用。</p>
           <details v-for="[id, app] in managed" :key="id" class="wg-panel">
             <summary>
@@ -269,6 +314,7 @@ onBeforeUnmount(() => {
             <p v-if="app.error || app.preview_error" class="wg-note wg-warn">{{ app.preview_error || app.error }}</p>
             <dl class="wg-mapping">
               <dt>管理 ID</dt><dd>{{ app.app_id || '—' }}</dd>
+              <dt>上次同步</dt><dd>{{ app.decision || '尚未比对' }}</dd>
               <dt>管理的地址</dt><dd>{{ app.owned || '未认领' }}</dd>
               <dt>当前列表</dt><dd>{{ addresses(app.current) }}</dd>
               <dt>更新预览</dt><dd>{{ addresses(app.preview) }}</dd>
@@ -276,7 +322,7 @@ onBeforeUnmount(() => {
               <dt>写入后回读</dt><dd>{{ addresses(app.after) }}</dd>
               <dt>最近确认</dt><dd>{{ stamp(app.verified_at, true) }}</dd>
             </dl>
-            <button type="button" :disabled="isDisabled" @click="act('retry', id)">单独重试</button>
+            <button type="button" :disabled="isDisabled || !!ipProgress" @click="act('retry', id)">单独重试</button>
           </details>
         </template>
         <template v-else-if="current === '运行记录'">

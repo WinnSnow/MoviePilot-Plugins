@@ -1,7 +1,7 @@
 """Orchestrate login, periodic checks and manual work on one scheduler."""
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from functools import partial
 from threading import Lock
 
@@ -21,6 +21,7 @@ from .models import (
     mask,
 )
 from .scheduler import Scheduler
+from .storage import log_event
 
 ACTIONS = {
     "check",
@@ -40,12 +41,26 @@ ACTIONS = {
     "help",
     "code",
 }
-IP_TASKS = {"ip", "resume", "periodic_ip", "integrity", "retry"}
+IP_TITLES = {
+    "ip": "手动同步 IP",
+    "resume": "登录恢复后同步 IP",
+    "periodic_ip": "定时检测 IP",
+    "integrity": "可信 IP 巡检",
+    "retry": "重试同步 IP",
+    "preview": "可信 IP 预览",
+}
+IP_TASKS = IP_TITLES.keys() - {"preview"}
 RETRYABLE = IP_TASKS | {"check", "sync", "login", "periodic_cloud"}
 
 
 class AppNetworkError(NetworkError):
     """An application failure already reported in the per-application summary."""
+
+
+@dataclass(frozen=True)
+class IPReport:
+    text: str
+    level: str = "info"
 
 
 def task_key(name, app_id=""):
@@ -79,7 +94,8 @@ class Guard:
         self.monotonic = monotonic
         self.detector = detector
         self.scheduler = Scheduler(self._unexpected, monotonic, clock)
-        self.ip = IPManager(store, self.scheduler.stopping.is_set)
+        self.ip_progress = ""
+        self.ip = IPManager(store, self.scheduler.stopping.is_set, self._progress)
         self.login = Login(
             config, store, cloud, notify, self.scheduler, self._resume, clock=clock, **login_options
         )
@@ -145,6 +161,9 @@ class Guard:
         self.login.close()
 
     def status(self):
+        progress = self.ip_progress
+        if not progress and self.scheduler.queued("manual_ip", "manual_retry", "manual_preview"):
+            progress = "IP 任务已排队，等待前一项任务完成"
         snapshot = self.store.snapshot()
         snapshot.pop("incidents")
         snapshot.pop("auto_scan_used")
@@ -157,6 +176,7 @@ class Guard:
                 "agent_ids": list(selected),
                 "pending": [k for k, v in snapshot["apps"].items() if v.get("pending", True)],
                 "ip_masked": mask(snapshot["ip"]),
+                "ip_progress": progress,
                 "scheduler": self.scheduler.status(),
                 "enabled": self.config.enabled and not self.scheduler.stopping.is_set(),
                 "cloud_configured": self.cloud.configured,
@@ -203,11 +223,13 @@ class Guard:
             return 0
         return serial
 
-    def _unexpected(self, name, exc):
+    def _unexpected(self, name, exc, *, record=True):
         if isinstance(exc, Cancelled) or self.scheduler.stopping.is_set():
             return
         message = str(exc) if isinstance(exc, GuardError) else "内部处理异常，请检查配置、文件权限和依赖"
-        self.notify.notify("fault", "企微守护任务异常", message, level="error", incident="task:" + name)
+        self.notify.notify(
+            "fault", "企微守护任务异常", message, level="error", incident="task:" + name, record=record
+        )
 
     def _retry(self, name, attempt, app_id):
         if attempt < self.config.retries and name in RETRYABLE:
@@ -220,16 +242,35 @@ class Guard:
                 replace=True,
             )
 
-    def _execute(self, name, *, attempt=0, startup=False, app_id="", nonce="", code="", user="", serial=0):
+    def _execute(self, name, *, attempt=0, **kwargs):
         if self.scheduler.stopping.is_set():
             return
+        title = IP_TITLES.get(name)
+        if title:
+            if attempt:
+                title += f"（第 {attempt} 次重试）"
+            self._progress(f"{title}，正在查询公网 IPv4")
+        try:
+            self._perform(name, title, attempt, **kwargs)
+        finally:
+            if title:
+                self.ip_progress = ""
+
+    def _progress(self, message):
+        self.ip_progress = message
+        log_event("IP 任务", message)
+
+    def _perform(
+        self, name, title, attempt, *, startup=False, app_id="", nonce="", code="", user="", serial=0
+    ):
         group = task_key(name, app_id)
         success = True
+        level = "info"
         try:
             text = self._dispatch(name, startup, app_id, nonce, code)
-            if name in IP_TASKS:
-                selected = (app_id,) if name == "retry" else self.config.agent_ids
-                success = bool(selected) and not self.ip.pending(selected)
+            if isinstance(text, IPReport):
+                text, level = text.text, text.level
+                success = level == "info"
             elif name == "verify":
                 success = self.login.valid and not self.login.active
             self.store.recovered("task:" + group)
@@ -238,13 +279,17 @@ class Guard:
             return
         except Exception as exc:
             success = False
+            level = "error"
             if isinstance(exc, NetworkError):
                 self._retry(name, attempt, app_id)
             text = str(exc) if isinstance(exc, GuardError) else "任务执行异常，请查看运行记录"
             if name not in ("periodic_cloud", "verify", "test_cloud", "sync") and not isinstance(
                 exc, AppNetworkError
             ):
-                self._unexpected(group, exc)
+                self._unexpected(group, exc, record=not title)
+        if title:
+            self.store.record(title, text, level, ip_result=True)
+            text = text.partition("\n")[0]
         if serial:
             self.last_action = {
                 "id": serial,
@@ -312,6 +357,7 @@ class Guard:
         except (NetworkError, ProtocolError) as exc:
             self.store.status("ip", str(exc))
             raise
+        self._progress(f"已查到公网 IPv4 {mask(current)}，正在核对同步条件")
         if preview:
             return current, False
         previous = self.store.get("ip")
@@ -321,26 +367,29 @@ class Guard:
             self.store.set(ip=current, previous_ip=previous)
             self.notify.notify("ip_change", "公网 IPv4 已变化", f"{mask(previous)} → {mask(current)}")
         else:
-            self.notify.notify("unchanged", "公网 IPv4 未变化", mask(current))
+            self.notify.notify("unchanged", "公网 IPv4 未变化", mask(current), record=False)
         self.store.status("ip", "正常")
         return current, changed
 
     def _update(self, *, force=True, single="", preview=False):
         current, changed = self._public_ip(preview)
+        address = f"公网 IP {mask(current)}"
         selected = self.config.agent_ids
         if not selected:
-            return "尚未选择应用，请在应用管理页配置"
+            return IPReport(f"{address} · 尚未选择应用，请先在插件配置中选择应用", "warning")
         if single:
             selected = (single,)
         elif not (changed or force):
             selected = self.ip.pending(selected)
         if not selected:
-            return "公网 IPv4 未变化"
+            return IPReport(f"{address} · 出口未变，无待同步应用，本轮未写入")
         if not self.login.valid or self.login.active:
             if not preview:
                 self.ip.mark_pending(selected)
-            return "请先完成企业微信登录" if preview else "等待登录，已记录待同步应用"
+            reason = "请先完成企业微信登录" if preview else "等待登录，已记录待同步应用"
+            return IPReport(f"{address} · {reason}", "warning")
         try:
+            self._progress(f"{address} · 正在核对企业身份和 {len(selected)} 个应用")
             identity = self._identity()
             result = self.ip.reconcile(self.login.client, identity, selected, current, preview)
             if not result.expired:
@@ -349,22 +398,46 @@ class Guard:
             if not preview:
                 self.ip.mark_pending(selected)
             self.login.check()
-            return "企微登录已失效，已触发恢复检查"
+            return IPReport(f"{address} · 企微登录已失效，已触发恢复检查", "warning")
         except GuardError:
             if not preview:
                 self.ip.mark_pending(selected)
             raise
-        if preview:
-            return f"预览完成 · 读取 {len(result.ok)}/{result.total}，预计修改 {len(result.changed)} 个应用"
-        summary = f"{len(result.ok)}/{result.total} 成功"
-        self.store.status("integrity", summary)
+        return self._report(result, identity, selected, address, changed, preview)
+
+    def _report(self, result, identity, selected, address, changed, preview):
         apps = self.store.get("apps")
-        items = [f"{apps[k].get('name', k)} · {'成功' if k in result.ok else '失败'}" for k in selected]
+        items = []
+        for key in selected:
+            app = apps[key]
+            if key in result.failed:
+                decision = app["preview_error" if preview else "error"]
+            elif preview:
+                decision = "缺少当前 IP，预计更新" if key in result.changed else "可信 IP 已一致，无需更新"
+            else:
+                decision = app["decision"]
+            items.append(f"应用 {key} · {decision}")
+        same = len(result.ok) - len(result.changed)
+        counts = f"{len(result.ok)}/{result.total}"
+        if preview:
+            summary = f"预览完成 · 读取 {counts}，预计更新 {len(result.changed)} 个，未写入"
+        elif not result.failed and not result.changed:
+            summary = f"{counts} 个应用可信 IP 已一致，无需更新"
+        else:
+            summary = f"{counts} 成功 · 已更新 {len(result.changed)} 个，无需更新 {same} 个，失败 {len(result.failed)} 个"
+        headline = f"{address} · {summary}"
+        report = IPReport("\n".join([headline, *items]), "error" if result.failed else "info")
+        if preview:
+            return report
+        self.store.status("integrity", summary)
+        self._progress(f"{headline}，正在完成同步")
         text = "\n".join(
             [
                 f"企业 · {identity.name or identity.corp_id}",
-                f"公网 IP · {mask(self.store.get('previous_ip'))} → {mask(current)}",
-                *items,
+                f"公网 IP · {mask(self.store.get('previous_ip'))} → {mask(self.store.get('ip'))}"
+                if changed
+                else address,
+                *[f"{apps[k].get('name', k)} · {line}" for k, line in zip(selected, items, strict=True)],
                 f"更新结果 · {summary}",
                 f"登录状态 · {'失效' if result.expired else '正常'}",
                 time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.clock())),
@@ -379,15 +452,17 @@ class Guard:
                 text,
                 incident="update",
                 level="error",
+                record=False,
             )
         else:
             resolved = "update" in self.store.get("incidents")
             if not self.ip.pending(self.config.agent_ids):
                 self.store.recovered("update")
             if result.changed or resolved:
-                self.notify.notify("success", "企业微信可信 IP 更新成功", text)
+                title = "企业微信可信 IP 更新成功" if result.changed else "企业微信可信 IP 已恢复一致"
+                self.notify.notify("success", title, text, record=False)
         if result.expired:
             self.login.check()
         elif result.network:
-            raise AppNetworkError("应用更新遇到网络异常，已保留待同步记录")
-        return f"可信 IP 同步 · {summary}"
+            raise AppNetworkError(report.text)
+        return report

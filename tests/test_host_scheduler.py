@@ -19,7 +19,7 @@ from wecomipguard.storage import Store
 def test_default_model_and_market():
     plugin = WeComIPGuard()
     entry = json.loads((Path(__file__).parents[1] / "package.v2.json").read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == "1.0.1"
+    assert entry["version"] == plugin.plugin_version == "1.0.2"
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []
@@ -266,6 +266,20 @@ def test_store_limit_and_corruption(tmp_path):
     store.path.write_bytes(b"invalid")
     with pytest.raises(ConfigError):
         Store(tmp_path)
+
+
+def test_ip_summary_persists_after_restart_and_host_log_failure(tmp_path, monkeypatch):
+    from wecomipguard import storage
+
+    def broken(message):
+        raise OSError("host log offline")
+
+    monkeypatch.setattr(storage.logger, "info", broken)
+    store = Store(tmp_path)
+    store.record("手动同步 IP", "无需更新\n应用 1000001 · 无需更新", ip_result=True)
+    store.record("登录", "登录正常")
+    saved = Store(tmp_path).snapshot()
+    assert saved["ip_result"]["message"] == "无需更新" and len(saved["history"]) == 2
 
 
 @pytest.mark.parametrize(

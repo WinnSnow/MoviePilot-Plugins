@@ -2,13 +2,14 @@
 
 import os
 from pathlib import Path
+from threading import Event
 from urllib.parse import urlsplit
 
 import pytest
 from fastapi import Response
 from playwright.sync_api import sync_playwright
 from wecomipguard import WeComIPGuard, ip_manager
-from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES
+from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, ProtocolError
 
 ROOT = Path(__file__).parents[1]
 ASSETS = ROOT / "plugins.v2/wecomipguard/dist/assets"
@@ -90,12 +91,13 @@ def ui(rig, chromium):
             return plugin.test_ip(data, Response())
         g = plugin._guard
         if path.endswith("/verify"):
-            serial = g.submit("verify", **data)
+            result = plugin.verify(data, Response())
         else:
             assert path == "plugin/WeComIPGuard/action"
-            serial = g.submit(data["action"], app_id=data["app_id"])
-        rig.drain(g)
-        return {"success": True, "id": serial, "message": "已加入任务队列"}
+            result = plugin.action(data)
+        if not g.scheduler.thread:
+            rig.drain(g)
+        return result
 
     page.set_default_timeout(6000)
     page.route("**/*", route)
@@ -215,3 +217,53 @@ def test_read_only_ip_editor_and_restore_while_disabled(rig, ui, monkeypatch):
     page.get_by_role("button", name="高级设置", exact=True).click()
     assert field.input_value().splitlines() == list(IP_SOURCES)
     assert "重新保存" in page.get_by_role("alert").inner_text()
+
+
+def test_sync_button_progress_result_logs_and_error(rig, ui):
+    page, plugin = ui
+    rig.local()
+    rig.cloud.data = rig.cookie("cloud")
+    g = plugin._guard = rig.build()
+    g.start(threaded=False)
+    rig.drain(g)
+    rig.peer.posts.clear()
+    release = Event()
+
+    def slow_detector(*args, **kwargs):
+        assert release.wait(15)
+        return rig.peer.detect(*args, **kwargs)
+
+    g.detector = slow_detector
+    g.scheduler.start()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("mount('Page')")
+    button = page.get_by_role("button", name="同步 IP", exact=True)
+    panel = page.locator(".wg-ip-activity")
+    try:
+        button.click()
+        panel.get_by_text("正在查询公网 IPv4", exact=False).wait_for()
+        assert page.get_by_role("button", name="处理中…").is_disabled()
+    finally:
+        release.set()
+    panel.get_by_text("可信 IP 已一致，无需更新", exact=False).wait_for()
+    assert not rig.peer.posts and button.is_enabled()
+    assert panel.evaluate(
+        "el => el.getBoundingClientRect().bottom <= el.closest('.wg-body').getBoundingClientRect().bottom + 1"
+    )
+    screenshot(page, "sync-skip")
+    panel.get_by_role("button", name="查看日志").click()
+    assert page.get_by_label("筛选运行记录").input_value() == "IP"
+    assert "应用 1000001 · 可信 IP 已一致" in page.locator(".wg-log").first.inner_text()
+    screenshot(page, "sync-logs")
+    page.get_by_role("button", name="应用管理", exact=True).click()
+    rig.peer.ip = "4.4.4.4"
+    button.click()
+    panel.get_by_text("已更新 2 个", exact=False).wait_for()
+    assert len(rig.peer.posts) == 2
+    page.locator("summary").first.click()
+    assert "已更新并回读确认" in page.locator("details").first.inner_text()
+    rig.peer.ip = ProtocolError("查询结果不一致，已暂停更新")
+    button.click()
+    panel.get_by_text("查询结果不一致", exact=False).wait_for()
+    assert "wg-warn" in panel.get_attribute("class") and len(rig.peer.posts) == 2
+    assert button.is_enabled()

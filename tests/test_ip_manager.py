@@ -107,7 +107,22 @@ def test_preserve_cidr_and_existing_dont_claim():
     assert len(values) == 3
     assert merge(values, "", "1.1.1.1") == (values, "")
     assert merge(values, "", "8.8.8.8") == (values + ["8.8.8.8"], "8.8.8.8")
-    assert merge(values + ["8.8.8.8"], "8.8.8.8", "1.1.1.1") == (values, "")
+    assert merge(values + ["8.8.8.8"], "8.8.8.8", "1.1.1.1") == (values + ["8.8.8.8"], "8.8.8.8")
+
+
+@pytest.mark.parametrize("entry", ["8.8.8.8", "8.8.8.8/32", "8.8.8.0/24", "8.8.8.1-8.8.8.8"])
+def test_covered_address_never_submits_or_claims(rig, entry):
+    for values in rig.peer.lists.values():
+        values.append(entry)
+    g = start(rig)
+    assert not rig.peer.posts and not g.status()["pending"]
+    assert all(not app["owned"] for app in g.status()["apps"].values())
+    assert "无需更新" in g.status()["ip_result"]["message"]
+    rig.peer.ip = "8.8.9.8"
+    g.submit("ip")
+    rig.drain(g)
+    assert len(rig.peer.posts) == 2
+    assert all(row == ["1.1.1.1", entry, "8.8.9.8"] for row in rig.peer.lists.values())
 
 
 @pytest.mark.parametrize("raw", [None, {}, ["unknown"], ["1.1.1.1", None], ["1.1.1.1|2.2.2.2"]])
@@ -137,6 +152,86 @@ def test_independent_ownership_and_change(rig):
     snap = g.status()["apps"]["1000001"]
     assert snap["before"] == ["1.1.1.1", "8.8.8.8"] and snap["after"] == rig.peer.lists[a]
     assert snap["owned"] == "9.9.9.9"
+
+
+def test_already_present_target_leaves_old_owned_ip_untouched(rig):
+    g = start(rig)
+    rig.peer.ip = "9.9.9.9"
+    first, second = rig.peer.lists
+    rig.peer.lists[first].append(rig.peer.ip)
+    rig.peer.posts.clear()
+    g.submit("ip")
+    rig.drain(g)
+    assert rig.peer.posts == [(second, ["1.1.1.1", "9.9.9.9"])]
+    assert g.status()["apps"]["1000001"]["owned"] == "8.8.8.8"
+    assert "已更新 1 个，无需更新 1 个" in g.last_action["message"]
+    entry = g.status()["history"][-1]
+    assert "应用 1000001 · 可信 IP 已一致" in entry["message"]
+    assert "应用 1000002 · 已更新并回读确认" in entry["message"]
+    rig.peer.ip = "4.4.4.4"
+    g.submit("ip")
+    rig.drain(g)
+    assert rig.peer.lists[first] == ["1.1.1.1", "9.9.9.9", "4.4.4.4"]
+
+
+def test_repeat_sync_no_notifications_but_logs_and_shows_result(rig, caplog):
+    g = start(rig)
+    rig.logs.push.clear()
+    caplog.set_level("INFO", logger="wecomipguard")
+    for _ in range(2):
+        g.submit("ip")
+        rig.drain(g)
+        assert g.last_action["success"] and "2/2 个应用可信 IP 已一致" in g.last_action["message"]
+    assert len([row for row in g.status()["history"] if row["kind"] == "手动同步 IP"]) == 2
+    assert not rig.logs.push and len(rig.peer.posts) == 2
+    assert "正在查询公网 IPv4" in caplog.text and "8.8.8.8" not in caplog.text
+    assert "无需更新" in caplog.text and "正在更新可信 IP" not in caplog.text
+    result = g.status()["ip_result"]
+    g.submit("status")
+    rig.drain(g)
+    assert g.last_action["name"] == "status" and g.status()["ip_result"] == result
+    assert not g.status()["ip_progress"]
+
+
+def test_failure_summary_remains_visible_when_alert_is_deduplicated(rig):
+    g = start(rig)
+    rig.logs.push.clear()
+    rig.peer.ip = NetworkError("公网 IP 查询超时")
+    for _ in range(2):
+        g.submit("ip")
+        rig.drain(g)
+        result = g.status()["ip_result"]
+        assert result["level"] == "error" and "超时" in result["message"]
+        assert not g.last_action["success"] and not g.status()["ip_progress"]
+    assert len(rig.logs.push) == 1 and len(rig.peer.posts) == 2
+    assert [row["kind"] for row in g.status()["history"][-2:]] == ["手动同步 IP"] * 2
+
+
+def test_pending_or_unconfigured_explains_why_no_write(rig):
+    g = rig.build(agent_ids=())
+    g.submit("ip")
+    rig.drain(g)
+    assert "尚未选择应用" in g.status()["ip_result"]["message"]
+    assert not g.last_action["success"]
+    g.stop()
+    g = rig.build()
+    g.submit("ip")
+    rig.drain(g)
+    result = g.status()["ip_result"]
+    assert "等待登录" in result["message"] and result["level"] == "warning"
+    assert not rig.peer.posts and not g.last_action["success"]
+
+
+def test_readback_failed_shows_reason_without_false_success(rig):
+    g = start(rig)
+    g.login.client.save_ips = lambda app, ips: None
+    rig.peer.ip = "9.9.9.9"
+    g.submit("ip")
+    rig.drain(g)
+    assert not g.last_action["success"] and "失败 2 个" in g.last_action["message"]
+    assert g.status()["ip_result"]["level"] == "error"
+    assert "回读与预期不一致" in g.status()["history"][-1]["message"]
+    assert all(row["decision"] == "同步失败" for row in g.status()["apps"].values())
 
 
 def test_read_failure_skips_one_and_retry_only_failed(rig):
@@ -196,6 +291,17 @@ def test_preview_no_mutation_of_managed_records(rig):
         v["preview"] == ["1.1.1.1", "9.9.9.9"] and v["owned"] == original
         for v in g.status()["apps"].values()
     )
+
+
+def test_preview_logs_failed_read_without_marking_synced_apps_as_pending(rig):
+    g = start(rig)
+    rig.peer.lists[next(iter(rig.peer.lists))] = ProtocolError("读取失败")
+    g.submit("preview")
+    rig.drain(g)
+    assert not g.last_action["success"] and "未写入" in g.last_action["message"]
+    assert g.status()["ip_result"]["level"] == "error"
+    assert "读取失败" in g.status()["history"][-1]["message"]
+    assert not g.status()["pending"] and len(rig.peer.posts) == 2
 
 
 def test_do_not_write_when_sources_fail(rig):

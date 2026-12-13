@@ -2,7 +2,7 @@
   "name": "wecomipguard-ui",
   "private": true,
   "type": "module",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",
     "dev": "vite build --watch"

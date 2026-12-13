@@ -9,11 +9,12 @@ export type AppInfo = { agent_id: string; app_id: string; name: string }
 export type RecordInfo = {
   name?: string; pending?: boolean; app_id?: string; error?: string; preview_error?: string;
   owned?: string; current?: string[]; preview?: string[]; before?: string[];
-  after?: string[]; verified_at?: number; write_at?: number; synced?: string; target?: string
+  after?: string[]; verified_at?: number; write_at?: number; synced?: string; target?: string; decision?: string
 }
 export type HistoryItem = { at: number; message: string; level: string; kind: string }
 export type Status = {
   enabled: boolean; server_time: number; error?: string; corp_id: string; corp_name: string; ip: string; ip_masked: string;
+  ip_progress?: string; ip_result?: HistoryItem;
   cookie_source: string; cloud_enabled: boolean; cloud_configured: boolean; push_enabled: boolean;
   login: {
     valid: boolean; active: boolean; state: string; label: string; message?: string;

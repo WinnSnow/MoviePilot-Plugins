@@ -129,6 +129,8 @@
   font-size: 13px;
 }
 .wxg .wg-note button { flex-shrink: 0; }
+.wxg .wg-ip-activity { display: grid; justify-content: stretch; gap: 4px; padding-block: 6px 10px; text-wrap: pretty; }
+.wxg .wg-ip-activity .wg-link { color: inherit; min-height: 28px; padding: 2px 0; }
 .wxg .wg-warn { background: var(--warm-tint); color: var(--warm); }
 .wxg .wg-heading { min-height: 24px; }
 .wxg .wg-overview { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }

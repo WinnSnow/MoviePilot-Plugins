@@ -4,6 +4,7 @@ The requests transport is closed by default. Tests install their own scripted ad
 or route an explicitly selected endpoint to the loopback server.
 """
 
+import logging
 import sys
 from dataclasses import replace
 from enum import Enum
@@ -52,6 +53,7 @@ def module(name, **kwargs):
 for item in ("app", "app.core", "app.db", "app.schemas"):
     module(item)
 module("app.core.config", settings=SimpleNamespace())
+module("app.log", logger=logging.getLogger("wecomipguard"))
 module(
     "app.core.event", Event=SimpleNamespace, eventmanager=SimpleNamespace(register=lambda name: lambda f: f)
 )

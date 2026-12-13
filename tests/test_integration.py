@@ -292,6 +292,45 @@ def test_http_cloud_cookie_rotation_ip_migration_and_restart(rig, local_peers):
     g.stop()
 
 
+def test_http_manual_sync_compares_live_list_and_only_posts_for_missing_ip(rig, local_peers, caplog):
+    env = local_peers
+    env.raw.append(env.ip)
+    g = guard(rig)
+    assert not env.writes and not g.status()["apps"]["1000007"]["owned"]
+    env.calls.clear()
+    env.push.clear()
+    caplog.set_level("INFO", logger="wecomipguard")
+
+    def sync():
+        assert g.submit("ip")
+        assert "排队" in g.status()["ip_progress"]
+        rig.drain(g)
+        assert not g.status()["ip_progress"]
+        assert g.last_action["success"]
+        assert g.status()["ip_result"]["message"] == g.last_action["message"]
+        return g.status()["ip_result"]["message"]
+
+    assert "无需更新" in sync()
+    assert [host for host, *_ in env.calls if host.endswith(".test")] == ["first.test", "second.test"]
+    assert any(path == "/apps/getCorpAppV2" for _, _, path in env.calls)
+    assert not env.writes and not env.push
+    assert "应用 1000007 · 可信 IP 已一致，无需更新" in caplog.text
+    # The local IP is unchanged but someone removed the address in WeCom.
+    env.raw.remove(env.ip)
+    assert "已更新 1 个" in sync()
+    assert env.writes == [["1.1.1.1", "9.9.9.9", "8.8.8.8"]]
+    assert "已更新并回读确认" in caplog.text
+    assert "无需更新" in sync() and len(env.writes) == 1
+    env.ip = "4.4.4.4"
+    assert "已更新 1 个" in sync()
+    assert env.writes[-1] == ["1.1.1.1", "9.9.9.9", "4.4.4.4"]
+    assert sum(path == "/apps/saveIpConfig" for _, _, path in env.calls) == 2
+    assert "4.***.***.4" in caplog.text
+    for raw in ("8.8.8.8", "4.4.4.4", "secret", "wwrtx.sid", "myid", "test-only", "dummy"):
+        assert raw not in caplog.text and raw not in str(g.status()["history"])
+    g.stop()
+
+
 def test_http_scan_sms_and_pending_resume(rig, local_peers):
     env = local_peers
     env.cc_enabled = False

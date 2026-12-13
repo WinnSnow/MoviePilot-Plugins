@@ -1,4 +1,4 @@
-# 企微可信IP守护 · WeComIPGuard 1.0.1
+# 企微可信IP守护 · WeComIPGuard 1.0.2
 
 MoviePilot V2 插件，面向单企业、多应用、动态公网 IPv4 的内网或 VPN 部署。插件通过企微管理后台维护可信 IP。它保留固定地址和其他服务器的地址，只替换自己添加并回读确认的地址。
 
@@ -29,13 +29,13 @@ https://github.com/WinnSnow/MoviePilot-Plugins
 1. 从 1.0.0 升级时，如需先核对出口再允许同步，先停用插件并保存，再从市场更新。旧默认列表会自动迁移。增删过地址、调整过顺序或自定义的列表保持原样。
 2. 打开 **插件配置 → 高级设置**。需要切换自定义列表时点「恢复国内默认源」。点「仅检测 IP」可测试当前编辑的地址，插件停用时也能用。检测由 MP 服务器发起，列出各站结果，点眼睛可查看完整 IP。此操作不保存配置、不访问企微、不发通知、不改运行记录，已启用的定时任务仍按原计划运行。
 3. 核对检测结果与企微直连出口，确认后启用并保存。若仍显示 VPN 地址，检查 MP 所在容器或主机的路由，确保上述域名和 `work.weixin.qq.com`、`qyapi.weixin.qq.com` 都命中同一条直连规则。插件的 HTTP 查询忽略环境代理，实际出口仍由系统、网关和 VPN 分流决定。
-4. 在「插件详情 → 应用管理」核对回读。旧版曾添加且回读确认的 VPN 地址会被替换，原本就在白名单中的地址会保留。
+4. 在「插件详情 → 应用管理」核对回读。当前出口缺失时，插件只替换自己添加且回读确认的旧地址。当前出口已经在白名单内时，保持整份名单原样。
 
 ![只读检测示例，使用本地模拟数据](https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/ip-check.png)
 
 ### 使用本地仓库
 
-1. 将 `WeComIPGuard-v1.0.1.zip` 解压到一个目录。也可以直接使用本项目根目录。目录下应当同时存在 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。
+1. 将 `WeComIPGuard-v1.0.2.zip` 解压到一个目录。也可以直接使用本项目根目录。目录下应当同时存在 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。
 2. 将**仓库根目录**加入 MoviePilot 的 `PLUGIN_LOCAL_REPO_PATHS`。已有其他路径时用英文逗号分隔。使用容器时填写容器内路径，源仓库与 MP 运行目录分开。
 3. 重启 MP，在插件市场查找「企微可信IP守护」并安装。打开插件配置，检查企业 ID、CookieCloud、通知和应用选择，最后启用并保存。
 
@@ -100,6 +100,23 @@ python -m playwright install chromium
 | `/wxhelp` | 查看中文帮助 |
 
 登录失效或存在待同步应用时，指令结果优先走 PushPlus。平时定向回复发起指令的管理员。可配置是否另发站内通知或向指定企微管理员推送事件。默认关闭保活成功、IP 不变、定时 CookieCloud 正常这三类日常消息。重复故障按间隔合并，恢复后清除对应提醒状态。
+
+## 同步 IP 与查看日志
+
+点「插件详情 → 运行概览 → 同步 IP」，或发送 `/wxip`。每次手动同步都会重新查询公网 IPv4。登录有效且已选择应用时，插件会逐个读取企微的实际白名单，即使本地缓存的 IP 没变，也能修复后台遗漏的地址。
+
+| 比对结果 | 插件操作 |
+|---|---|
+| 已有相同 IP，或已有网段、地址范围覆盖当前 IP | 显示「可信 IP 已一致，无需更新」。不提交保存请求，不清理其他地址。 |
+| 缺少当前 IP | 保留固定地址和其他服务器地址，追加当前 IP，或替换插件上次添加并确认的地址。再次读取并确认实际结果。 |
+| 查询结果没有多数、应用列表读取失败或身份不符 | 跳过受影响的写入，在运行记录中说明原因。 |
+| 未选择应用或未完成登录 | 提示选择应用或等待登录。登录恢复后重新检测并补同步待办应用。 |
+
+同步进度和结果显示在「运行概览」与「应用管理」的按钮下方。点「查看日志」进入按 IP 筛选的运行记录，核对每个应用的结果。关闭「IP 未变化」通知后，手动同步仍会记日志。自动检测每 5 分钟查询一次公网 IP，出口没变且没有待办时跳过本轮写入，每 30 分钟执行一次完整的白名单检查。两个周期均可调整。
+
+MoviePilot 的插件日志中可搜索 `wecomipguard` 或 `企微可信IP守护`。常见容器路径为 `/config/logs/plugins/wecomipguard.log`。查看正常同步过程时，将 MP 日志级别设为 INFO 或 DEBUG。日志里的公网 IP 会隐藏中间两段。管理页的「仅检测 IP」只测试查询源，不产生同步记录。
+
+<img src="https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/sync-skip.png" width="320" alt="手机端显示可信 IP 已一致，无需更新"> <img src="https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/sync-logs.png" width="320" alt="逐个应用的 IP 比对记录">
 
 ## 可信 IP 更新方式
 

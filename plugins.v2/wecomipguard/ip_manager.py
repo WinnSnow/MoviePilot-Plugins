@@ -170,13 +170,21 @@ def whitelist(value) -> list[str]:
     return list(unique(result))
 
 
+def covers(entry: str, address: ipaddress.IPv4Address) -> bool:
+    if "-" in entry:
+        start, end = entry.split("-", 1)
+        return ipaddress.IPv4Address(start) <= address <= ipaddress.IPv4Address(end)
+    return address in ipaddress.IPv4Network(entry, strict=False)
+
+
 def merge(before, owned: str, current: str) -> tuple[list[str], str]:
     current = public_ipv4(current)
     previous = whitelist(before)
-    desired = [ip for ip in previous if ip != owned or ip == current]
-    if current in desired:
-        return desired, current if owned == current else ""
-    return [*desired, current], current
+    address = ipaddress.IPv4Address(current)
+    # An existing match is always a no-op, even if another owned address is still present.
+    if any(covers(entry, address) for entry in previous):
+        return previous, owned if owned in previous else ""
+    return [entry for entry in previous if entry != owned] + [current], current
 
 
 @dataclass
@@ -193,9 +201,10 @@ class Outcome:
 
 
 class IPManager:
-    def __init__(self, store, stopped=lambda: False):
+    def __init__(self, store, stopped=lambda: False, progress=lambda message: None):
         self.store = store
         self.stopped = stopped
+        self.progress = progress
 
     def _check_stop(self):
         if self.stopped():
@@ -217,11 +226,12 @@ class IPManager:
             raise IdentityError("企业身份与本地绑定不一致")
         outcome = Outcome()
         seen = set()
-        for item in selected:
+        for index, item in enumerate(selected, 1):
             self._check_stop()
             try:
                 if outcome.expired:
                     raise LoginExpired("登录失效，待恢复后同步")
+                self.progress(f"正在读取应用 {item} 的可信 IP（{index}/{len(selected)}）")
                 app = identity.resolve(item)
                 if app.app_id in seen:
                     raise ProtocolError("同一应用配置了多个 ID，请保留一个")
@@ -240,7 +250,7 @@ class IPManager:
                 if preview:
                     self.store.app(item, preview_error=reason, preview=None)
                 else:
-                    self.store.app(item, pending=True, error=reason)
+                    self.store.app(item, pending=True, error=reason, decision="同步失败")
         return outcome
 
     def _one(self, client, item, app, current, preview):
@@ -266,6 +276,7 @@ class IPManager:
         if preview:
             return changed
         if changed:
+            self.progress(f"应用 {item} 缺少当前 IP，正在复核白名单")
             # Persist before the first potentially destructive request. Never retry a POST blindly.
             self.store.app(
                 item,
@@ -279,13 +290,22 @@ class IPManager:
             if set(whitelist(client.read_ips(app.app_id))) != set(before):
                 raise ProtocolError("白名单已被其他管理员修改，稍后将重新读取")
             self._check_stop()
+            self.progress(f"应用 {item} 正在更新可信 IP")
             client.save_ips(app.app_id, desired)
             self._check_stop()
+            self.progress(f"应用 {item} 已提交，正在回读确认")
             readback = whitelist(client.read_ips(app.app_id))
             self.store.app(item, after=readback, current=readback)
             if set(readback) != set(desired):
                 raise ProtocolError("后台回读与预期不一致，保留待同步标记")
+        decision = "已更新并回读确认" if changed else "可信 IP 已一致，无需更新"
         self.store.verified(
-            item, owned=claim, pending=False, error="", synced=current, verified_at=int(self.store.clock())
+            item,
+            owned=claim,
+            pending=False,
+            error="",
+            synced=current,
+            decision=decision,
+            verified_at=int(self.store.clock()),
         )
         return changed

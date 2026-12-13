@@ -2,15 +2,29 @@
 
 import json
 import os
+import re
 import tempfile
 import time
 from copy import deepcopy
 from pathlib import Path
 from threading import RLock
 
+from app.log import logger
 from cryptography.fernet import Fernet, InvalidToken
 
-from .models import ConfigError
+from .models import ConfigError, mask
+
+
+def log_event(kind: str, message: str, level="info"):
+    """Send only user-facing events to the host, never exceptions or raw upstream replies."""
+    text = " ".join(message.split())
+    text = re.sub(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", lambda m: mask(m[0]), text)
+    try:
+        write = {"info": logger.info, "warning": logger.warning, "error": logger.error}[level]
+        write(f"【企微可信IP守护】{kind} · {text}")
+    except Exception:
+        # The host log sink is optional for reconciliation and local history.
+        pass
 
 
 def atomic_write(path: Path, data: bytes):
@@ -43,6 +57,7 @@ class Store:
             "apps": {},
             "catalog": [],
             "history": [],
+            "ip_result": {},
             "incidents": {},
             "times": {},
             "health": {},
@@ -85,10 +100,14 @@ class Store:
             self.data["health"][key] = message
             self._save()
 
-    def record(self, kind: str, message: str, level="info"):
+    def record(self, kind: str, message: str, level="info", *, ip_result=False):
+        log_event(kind, message, level)
         with self.lock:
             history = self.data["history"]
-            history.append({"at": int(self.clock()), "kind": kind, "message": message, "level": level})
+            row = {"at": int(self.clock()), "kind": kind, "message": message, "level": level}
+            history.append(row)
+            if ip_result:
+                self.data["ip_result"] = {**row, "message": message.partition("\n")[0]}
             del history[: -self.limit]
             self._save()
 

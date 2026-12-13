@@ -23,7 +23,7 @@ from .models import (
     migrate_ip_sources,
 )
 from .pushplus import Notifications, PushPlus, resolve_token
-from .storage import Store
+from .storage import Store, log_event
 
 
 def require_admin(user=Depends(get_current_active_superuser)):  # noqa: B008
@@ -35,7 +35,7 @@ class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = "维护多应用可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 和企微指令。"
     plugin_icon = "Wecom_A.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"
@@ -101,12 +101,21 @@ class WeComIPGuard(_PluginBase):
                         self._migration_pending = True
                     if self._migration_pending:
                         self._site(self.plugin_name, "本次已使用国内 IP 查询源，请在高级设置中重新保存配置")
+                if conf.enabled:
+                    log_event(
+                        "插件启动",
+                        f"v{self.plugin_version} · {len(conf.agent_ids)} 个应用，"
+                        f"{len(conf.ip_sources)} 个 IP 查询源，每 {conf.ip_minutes} 分钟检测一次",
+                    )
+                else:
+                    log_event("插件停用", "自动维护未运行")
                 self._guard.start()
             except Exception as exc:
                 self.stop_service()
                 self._error = (
                     str(exc) if isinstance(exc, GuardError) else "初始化异常，请检查数据目录和插件依赖"
                 )
+                log_event("初始化失败", self._error, "error")
                 self._site(self.plugin_name, self._error)
 
     def get_state(self):
@@ -120,6 +129,8 @@ class WeComIPGuard(_PluginBase):
             try:
                 if guard:
                     guard.stop()
+                    if guard.config.enabled:
+                        log_event("插件停止", "已停止自动维护")
             finally:
                 if self._lease:
                     self._lease.close()

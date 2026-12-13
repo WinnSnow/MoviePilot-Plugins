@@ -141,10 +141,10 @@ class Notifications:
             except Exception:
                 self.store.record("企业微信", "定向消息投递失败", "error")
 
-    def notify(self, event, title, text, *, qr=None, deadline=None, incident="", level="info"):
+    def notify(self, event, title, text, *, qr=None, deadline=None, incident="", level="info", record=True):
         if incident and not self.store.incident(incident, self.conf.remind_minutes * 60):
             return
-        if event not in ("unchanged", "keepalive", "cc_ok") or event in self.conf.events:
+        if record and (event not in ("unchanged", "keepalive", "cc_ok") or event in self.conf.events):
             self.store.record(title, text, level)
         if event not in self.conf.events:
             return
