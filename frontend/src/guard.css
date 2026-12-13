@@ -208,6 +208,9 @@
 .wxg dt { color: var(--muted); }
 .wxg dd { font-family: ui-monospace, monospace; }
 .wxg .wg-settings { display: grid; gap: 16px; }
+.wxg .wg-probes { display: grid; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wxg .wg-probes .wg-row span:first-child { min-width: 0; flex: 1; }
+.wxg .wg-probes .wg-row span:last-child { text-align: right; max-width: 55%; }
 .wxg .wg-switch { padding-block: 7px; cursor: pointer; }
 .wxg .wg-switch input {
   appearance: none;

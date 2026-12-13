@@ -1,12 +1,14 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 
-const {defineComponent:_defineComponent$2} = await importShared('vue');
+const version = "1.0.1";
 
-const {createElementVNode:_createElementVNode$2,openBlock:_openBlock$2,createElementBlock:_createElementBlock$2} = await importShared('vue');
+const {defineComponent:_defineComponent$3} = await importShared('vue');
 
-const _hoisted_1$2 = ["width", "height"];
-const _hoisted_2$2 = ["d"];
-const _sfc_main$2 = /* @__PURE__ */ _defineComponent$2({
+const {createElementVNode:_createElementVNode$3,openBlock:_openBlock$3,createElementBlock:_createElementBlock$3} = await importShared('vue');
+
+const _hoisted_1$3 = ["width", "height"];
+const _hoisted_2$3 = ["d"];
+const _sfc_main$3 = /* @__PURE__ */ _defineComponent$3({
   __name: "Icon",
   props: {
     name: {},
@@ -29,7 +31,7 @@ const _sfc_main$2 = /* @__PURE__ */ _defineComponent$2({
       gear: "M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-4 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
     };
     return (_ctx, _cache) => {
-      return _openBlock$2(), _createElementBlock$2("svg", {
+      return _openBlock$3(), _createElementBlock$3("svg", {
         width: __props.size || 17,
         height: __props.size || 17,
         viewBox: "0 0 24 24",
@@ -40,10 +42,10 @@ const _sfc_main$2 = /* @__PURE__ */ _defineComponent$2({
         "stroke-linejoin": "round",
         "aria-hidden": "true"
       }, [
-        _createElementVNode$2("path", {
+        _createElementVNode$3("path", {
           d: paths[__props.name]
-        }, null, 8, _hoisted_2$2)
-      ], 8, _hoisted_1$2);
+        }, null, 8, _hoisted_2$3)
+      ], 8, _hoisted_1$3);
     };
   }
 });
@@ -75,6 +77,146 @@ function addresses(values) {
   if (values == null) return "尚未读取";
   return values.length ? values.join(" · ") : "空列表";
 }
+
+const {useModel:_useModel,mergeModels:_mergeModels,defineComponent:_defineComponent$2} = await importShared('vue');
+
+const {createElementVNode:_createElementVNode$2,openBlock:_openBlock$2,createElementBlock:_createElementBlock$2,createCommentVNode:_createCommentVNode$2,vModelText:_vModelText$2,withDirectives:_withDirectives$2,normalizeClass:_normalizeClass$1,createVNode:_createVNode$2,toDisplayString:_toDisplayString$2,createTextVNode:_createTextVNode$2,renderList:_renderList$2,Fragment:_Fragment$2} = await importShared('vue');
+
+const _hoisted_1$2 = { class: "wg-panel" };
+const _hoisted_2$2 = {
+  key: 0,
+  class: "wg-note wg-warn",
+  role: "alert"
+};
+const _hoisted_3$2 = { class: "wg-field" };
+const _hoisted_4$2 = { class: "wg-buttons" };
+const _hoisted_5$2 = ["disabled"];
+const _hoisted_6$2 = {
+  key: 1,
+  class: "wg-probes",
+  role: "status"
+};
+const _hoisted_7$2 = { key: 0 };
+const _hoisted_8$2 = ["aria-label"];
+const _hoisted_9$2 = { key: 0 };
+const {ref: ref$2,watch: watch$1} = await importShared('vue');
+const _sfc_main$2 = /* @__PURE__ */ _defineComponent$2({
+  __name: "IpSources",
+  props: /* @__PURE__ */ _mergeModels({
+    api: {},
+    defaults: {},
+    pending: { type: Boolean },
+    timeout: {}
+  }, {
+    "modelValue": { required: true },
+    "modelModifiers": {}
+  }),
+  emits: ["update:modelValue"],
+  setup(__props) {
+    const props = __props;
+    const sources = _useModel(__props, "modelValue");
+    const report = ref$2();
+    const busy = ref$2(false);
+    const reveal = ref$2(false);
+    function clear() {
+      report.value = void 0;
+      reveal.value = false;
+    }
+    watch$1([sources, () => props.timeout], clear);
+    async function test() {
+      if (busy.value) return;
+      clear();
+      const draft = sources.value;
+      const timeout = props.timeout;
+      busy.value = true;
+      let result;
+      try {
+        result = unwrap(await props.api.post(root + "/test_ip", { ip_sources: unique(draft), timeout }));
+        if (typeof result?.success !== "boolean") throw Error();
+      } catch {
+        result = { success: false, message: "检测请求失败，请检查 MoviePilot 连接和管理员权限。" };
+      } finally {
+        busy.value = false;
+      }
+      if (sources.value === draft && props.timeout === timeout) report.value = result;
+    }
+    return (_ctx, _cache) => {
+      return _openBlock$2(), _createElementBlock$2("section", _hoisted_1$2, [
+        _cache[4] || (_cache[4] = _createElementVNode$2("h3", null, "公网 IPv4 查询源", -1)),
+        __props.pending ? (_openBlock$2(), _createElementBlock$2("p", _hoisted_2$2, "国内默认源已生效，请重新保存配置以完成升级。")) : _createCommentVNode$2("", true),
+        _cache[5] || (_cache[5] = _createElementVNode$2("p", { class: "wg-hint" }, "国内网站和企微都直连时，使用国内默认源。每行一个 HTTPS 地址，超过半数返回相同的公网 IPv4 才会采用。", -1)),
+        _createElementVNode$2("label", _hoisted_3$2, [
+          _withDirectives$2(_createElementVNode$2("textarea", {
+            "onUpdate:modelValue": _cache[0] || (_cache[0] = ($event) => sources.value = $event),
+            "aria-label": "公网 IP 查询源",
+            rows: "3",
+            spellcheck: "false"
+          }, null, 512), [
+            [_vModelText$2, sources.value]
+          ])
+        ]),
+        _createElementVNode$2("div", _hoisted_4$2, [
+          _createElementVNode$2("button", {
+            type: "button",
+            disabled: busy.value,
+            onClick: test
+          }, [
+            _createVNode$2(_sfc_main$3, {
+              name: "refresh",
+              class: _normalizeClass$1({ "wg-spin": busy.value })
+            }, null, 8, ["class"]),
+            _createTextVNode$2(_toDisplayString$2(busy.value ? "检测中…" : "仅检测 IP"), 1)
+          ], 8, _hoisted_5$2),
+          __props.defaults?.length ? (_openBlock$2(), _createElementBlock$2("button", {
+            key: 0,
+            class: "wg-link",
+            type: "button",
+            onClick: _cache[1] || (_cache[1] = ($event) => sources.value = __props.defaults.join("\n"))
+          }, "恢复国内默认源")) : _createCommentVNode$2("", true)
+        ]),
+        _cache[6] || (_cache[6] = _createElementVNode$2("p", { class: "wg-hint" }, "由 MoviePilot 服务器查询上方地址。检测不保存配置，也不修改企微白名单。", -1)),
+        report.value ? (_openBlock$2(), _createElementBlock$2("div", _hoisted_6$2, [
+          _createElementVNode$2("div", {
+            class: _normalizeClass$1(["wg-note", { "wg-warn": !report.value.success }])
+          }, [
+            _createElementVNode$2("span", null, [
+              report.value.success ? (_openBlock$2(), _createElementBlock$2("b", _hoisted_7$2, [
+                _createTextVNode$2("检测到 " + _toDisplayString$2(reveal.value ? report.value.ip : report.value.ip_masked), 1),
+                _cache[3] || (_cache[3] = _createElementVNode$2("br", null, null, -1))
+              ])) : _createCommentVNode$2("", true),
+              _createTextVNode$2(" " + _toDisplayString$2(report.value.message), 1)
+            ]),
+            report.value.results?.some((row) => row.ip) ? (_openBlock$2(), _createElementBlock$2("button", {
+              key: 0,
+              type: "button",
+              class: "wg-plain",
+              "aria-label": reveal.value ? "隐藏检测 IP" : "显示检测 IP",
+              onClick: _cache[2] || (_cache[2] = ($event) => reveal.value = !reveal.value)
+            }, [
+              _createVNode$2(_sfc_main$3, {
+                name: reveal.value ? "hidden" : "view"
+              }, null, 8, ["name"])
+            ], 8, _hoisted_8$2)) : _createCommentVNode$2("", true)
+          ], 2),
+          (_openBlock$2(true), _createElementBlock$2(_Fragment$2, null, _renderList$2(report.value.results, (row, index) => {
+            return _openBlock$2(), _createElementBlock$2("div", {
+              key: index,
+              class: "wg-row"
+            }, [
+              _createElementVNode$2("span", null, _toDisplayString$2(row.host), 1),
+              _createElementVNode$2("span", {
+                class: _normalizeClass$1(row.ip && row.ip === report.value.ip ? "ok" : "wait")
+              }, [
+                _createTextVNode$2(_toDisplayString$2(row.error || (reveal.value ? row.ip : row.ip_masked)) + " ", 1),
+                row.ip && report.value.ip && row.ip !== report.value.ip ? (_openBlock$2(), _createElementBlock$2("small", _hoisted_9$2, "与多数结果不同")) : _createCommentVNode$2("", true)
+              ], 2)
+            ]);
+          }), 128))
+        ])) : _createCommentVNode$2("", true)
+      ]);
+    };
+  }
+});
 
 const {defineComponent:_defineComponent$1} = await importShared('vue');
 
@@ -160,13 +302,11 @@ const _hoisted_51$1 = {
   class: "wg-empty"
 };
 const _hoisted_52$1 = { class: "wg-panel" };
-const _hoisted_53$1 = { class: "wg-field" };
-const _hoisted_54$1 = { class: "wg-panel" };
-const _hoisted_55$1 = { class: "wg-fields" };
-const _hoisted_56$1 = ["onUpdate:modelValue", "min", "max"];
-const _hoisted_57$1 = { class: "wg-field" };
-const _hoisted_58$1 = { class: "wg-save" };
-const _hoisted_59$1 = {
+const _hoisted_53$1 = { class: "wg-fields" };
+const _hoisted_54$1 = ["onUpdate:modelValue", "min", "max"];
+const _hoisted_55$1 = { class: "wg-field" };
+const _hoisted_56$1 = { class: "wg-save" };
+const _hoisted_57$1 = {
   type: "submit",
   class: "wg-primary"
 };
@@ -174,6 +314,7 @@ const {computed: computed$1,ref: ref$1} = await importShared('vue');
 const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   __name: "Settings",
   props: {
+    api: {},
     initial: {},
     status: {},
     current: {},
@@ -183,11 +324,12 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   setup(__props, { emit: __emit }) {
     const props = __props;
     const emit = __emit;
-    const model = ref$1(JSON.parse(JSON.stringify(props.initial)));
+    const { _ip_defaults: defaults, _ip_pending: pending, ...initial } = props.initial;
+    const model = ref$1(JSON.parse(JSON.stringify(initial)));
     const join = (value, separator = ", ") => Array.isArray(value) ? value.join(separator) : String(value || "");
     const admins = ref$1(join(model.value.admins));
     const ids = ref$1(join(model.value.agent_ids));
-    const sources = ref$1(join(model.value.ip_sources, "\n"));
+    const sources = ref$1(join(pending ? defaults : model.value.ip_sources, "\n"));
     const delays = ref$1(join(model.value.retry_delays));
     const error = ref$1("");
     const selected = computed$1(() => unique(ids.value));
@@ -277,7 +419,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 _cache[36] || (_cache[36] = _createTextVNode$1("应用管理", -1)),
                 _createElementVNode$1("small", null, "已选择 " + _toDisplayString$1(selected.value.length) + " 个应用", 1)
               ]),
-              _createVNode$1(_sfc_main$2, { name: "arrow" })
+              _createVNode$1(_sfc_main$3, { name: "arrow" })
             ]),
             _createElementVNode$1("button", {
               type: "button",
@@ -288,7 +430,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 _cache[37] || (_cache[37] = _createTextVNode$1("CookieCloud", -1)),
                 _createElementVNode$1("small", null, _toDisplayString$1(model.value.cc_enabled ? model.value.cc_global ? "复用 MoviePilot 全局配置" : "使用独立配置" : "已关闭"), 1)
               ]),
-              _createVNode$1(_sfc_main$2, { name: "arrow" })
+              _createVNode$1(_sfc_main$3, { name: "arrow" })
             ]),
             _createElementVNode$1("button", {
               type: "button",
@@ -299,7 +441,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 _cache[38] || (_cache[38] = _createTextVNode$1("个人通知与企微指令", -1)),
                 _createElementVNode$1("small", null, _toDisplayString$1(model.value.wechat_source || "尚未设置企微来源"), 1)
               ]),
-              _createVNode$1(_sfc_main$2, { name: "arrow" })
+              _createVNode$1(_sfc_main$3, { name: "arrow" })
             ])
           ])
         ], 64)) : _createCommentVNode$1("", true),
@@ -312,7 +454,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               onClick: _cache[5] || (_cache[5] = ($event) => emit("switch"))
             }, [
               _cache[40] || (_cache[40] = _createTextVNode$1("进入详情扫码 ", -1)),
-              _createVNode$1(_sfc_main$2, { name: "arrow" })
+              _createVNode$1(_sfc_main$3, { name: "arrow" })
             ])
           ]),
           _createElementVNode$1("label", _hoisted_10$1, [
@@ -377,7 +519,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               disabled: __props.busy || !__props.status?.login?.valid,
               onClick: _cache[10] || (_cache[10] = ($event) => emit("action", "discover"))
             }, [
-              _createVNode$1(_sfc_main$2, { name: "refresh" }),
+              _createVNode$1(_sfc_main$3, { name: "refresh" }),
               _cache[46] || (_cache[46] = _createTextVNode$1("获取应用 ", -1))
             ], 8, _hoisted_16$1)
           ]),
@@ -657,7 +799,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
               onClick: _cache[31] || (_cache[31] = ($event) => emit("switch"))
             }, [
               _cache[67] || (_cache[67] = _createTextVNode$1("进入详情 ", -1)),
-              _createVNode$1(_sfc_main$2, { name: "arrow" })
+              _createVNode$1(_sfc_main$3, { name: "arrow" })
             ])
           ]),
           !__props.status?.history?.length ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_51$1, "暂无运行记录")) : _createCommentVNode$1("", true),
@@ -672,22 +814,17 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           }), 128))
         ])) : _createCommentVNode$1("", true),
         __props.current === "高级设置" ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 7 }, [
+          _createVNode$1(_sfc_main$2, {
+            modelValue: sources.value,
+            "onUpdate:modelValue": _cache[32] || (_cache[32] = ($event) => sources.value = $event),
+            api: __props.api,
+            defaults: _unref$1(defaults),
+            pending: _unref$1(pending),
+            timeout: model.value.timeout
+          }, null, 8, ["modelValue", "api", "defaults", "pending", "timeout"]),
           _createElementVNode$1("section", _hoisted_52$1, [
-            _cache[69] || (_cache[69] = _createElementVNode$1("h3", null, "公网 IPv4 查询源", -1)),
-            _cache[70] || (_cache[70] = _createElementVNode$1("p", { class: "wg-hint" }, "每行一个 HTTPS 地址。多个来源需过半数返回同一公网 IPv4 才会写入。", -1)),
-            _createElementVNode$1("label", _hoisted_53$1, [
-              _withDirectives$1(_createElementVNode$1("textarea", {
-                "onUpdate:modelValue": _cache[32] || (_cache[32] = ($event) => sources.value = $event),
-                "aria-label": "公网 IP 查询源",
-                rows: "4"
-              }, null, 512), [
-                [_vModelText$1, sources.value]
-              ])
-            ])
-          ]),
-          _createElementVNode$1("section", _hoisted_54$1, [
-            _cache[72] || (_cache[72] = _createElementVNode$1("h3", null, "任务周期和重试", -1)),
-            _createElementVNode$1("div", _hoisted_55$1, [
+            _cache[70] || (_cache[70] = _createElementVNode$1("h3", null, "任务周期和重试", -1)),
+            _createElementVNode$1("div", _hoisted_53$1, [
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(_unref$1(numeric), ([key, name, unit, low, high]) => {
                 return _openBlock$1(), _createElementBlock$1("label", {
                   key,
@@ -701,7 +838,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                     max: high,
                     step: "1",
                     inputmode: "numeric"
-                  }, null, 8, _hoisted_56$1), [
+                  }, null, 8, _hoisted_54$1), [
                     [
                       _vModelText$1,
                       model.value[key],
@@ -711,8 +848,8 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                   ])
                 ]);
               }), 128)),
-              _createElementVNode$1("label", _hoisted_57$1, [
-                _cache[71] || (_cache[71] = _createTextVNode$1("重试间隔（秒）", -1)),
+              _createElementVNode$1("label", _hoisted_55$1, [
+                _cache[69] || (_cache[69] = _createTextVNode$1("重试间隔（秒）", -1)),
                 _withDirectives$1(_createElementVNode$1("input", {
                   "onUpdate:modelValue": _cache[33] || (_cache[33] = ($event) => delays.value = $event),
                   placeholder: "30, 60, 120"
@@ -723,11 +860,11 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             ])
           ])
         ], 64)) : _createCommentVNode$1("", true),
-        _createElementVNode$1("footer", _hoisted_58$1, [
-          _cache[74] || (_cache[74] = _createElementVNode$1("span", null, "更改将在保存后生效", -1)),
-          _createElementVNode$1("button", _hoisted_59$1, [
-            _createVNode$1(_sfc_main$2, { name: "check" }),
-            _cache[73] || (_cache[73] = _createTextVNode$1("保存配置", -1))
+        _createElementVNode$1("footer", _hoisted_56$1, [
+          _cache[72] || (_cache[72] = _createElementVNode$1("span", null, "更改将在保存后生效", -1)),
+          _createElementVNode$1("button", _hoisted_57$1, [
+            _createVNode$1(_sfc_main$3, { name: "check" }),
+            _cache[71] || (_cache[71] = _createTextVNode$1("保存配置", -1))
           ])
         ])
       ], 32);
@@ -737,7 +874,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
-const {createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,normalizeClass:_normalizeClass,unref:_unref,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,createTextVNode:_createTextVNode,vModelText:_vModelText,withDirectives:_withDirectives,withModifiers:_withModifiers,vModelSelect:_vModelSelect,createBlock:_createBlock} = await importShared('vue');
+const {createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,unref:_unref,normalizeClass:_normalizeClass,renderList:_renderList,Fragment:_Fragment,openBlock:_openBlock,createElementBlock:_createElementBlock,createCommentVNode:_createCommentVNode,createTextVNode:_createTextVNode,vModelText:_vModelText,withDirectives:_withDirectives,withModifiers:_withModifiers,vModelSelect:_vModelSelect,createBlock:_createBlock} = await importShared('vue');
 
 const _hoisted_1 = {
   class: "wxg",
@@ -992,14 +1129,14 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
       return _openBlock(), _createElementBlock("section", _hoisted_1, [
         _createElementVNode("header", _hoisted_2, [
           _createElementVNode("div", _hoisted_3, [
-            _createVNode(_sfc_main$2, {
+            _createVNode(_sfc_main$3, {
               name: "shield",
               size: 26
             })
           ]),
           _createElementVNode("div", _hoisted_4, [
             _cache[28] || (_cache[28] = _createElementVNode("h2", null, "企微可信IP守护", -1)),
-            _createElementVNode("small", null, _toDisplayString(__props.configMode ? "插件配置" : status.value?.corp_name || status.value?.corp_id || "企业微信") + " · v1.0.0", 1)
+            _createElementVNode("small", null, _toDisplayString(__props.configMode ? "插件配置" : status.value?.corp_name || status.value?.corp_id || "企业微信") + " · v" + _toDisplayString(_unref(version)), 1)
           ]),
           _createElementVNode("div", _hoisted_5, [
             _createElementVNode("button", {
@@ -1008,7 +1145,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               "aria-label": "刷新状态",
               onClick: refresh
             }, [
-              _createVNode(_sfc_main$2, {
+              _createVNode(_sfc_main$3, {
                 name: "refresh",
                 class: _normalizeClass({ "wg-spin": loading.value })
               }, null, 8, ["class"])
@@ -1019,7 +1156,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               "aria-label": __props.configMode ? "查看详情" : "插件配置",
               onClick: _cache[0] || (_cache[0] = ($event) => emit("switch"))
             }, [
-              _createVNode(_sfc_main$2, {
+              _createVNode(_sfc_main$3, {
                 name: __props.configMode ? "view" : "gear",
                 size: 20
               }, null, 8, ["name"])
@@ -1030,7 +1167,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               "aria-label": "关闭",
               onClick: _cache[1] || (_cache[1] = ($event) => emit("close"))
             }, [
-              _createVNode(_sfc_main$2, {
+              _createVNode(_sfc_main$3, {
                 name: "close",
                 size: 20
               })
@@ -1064,7 +1201,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               "aria-label": "收起提醒",
               onClick: _cache[2] || (_cache[2] = ($event) => message.value = "")
             }, [
-              _createVNode(_sfc_main$2, { name: "close" })
+              _createVNode(_sfc_main$3, { name: "close" })
             ])
           ])) : _createCommentVNode("", true),
           !status.value && !fault.value ? (_openBlock(), _createElementBlock("p", _hoisted_12, "正在读取守护状态…")) : _createCommentVNode("", true),
@@ -1098,7 +1235,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                         "aria-label": reveal.value ? "隐藏 IP" : "显示 IP",
                         onClick: _cache[4] || (_cache[4] = ($event) => reveal.value = !reveal.value)
                       }, [
-                        _createVNode(_sfc_main$2, {
+                        _createVNode(_sfc_main$3, {
                           name: reveal.value ? "hidden" : "view",
                           size: 18
                         }, null, 8, ["name"])
@@ -1157,7 +1294,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   onClick: _cache[8] || (_cache[8] = ($event) => select("登录管理"))
                 }, [
                   _cache[36] || (_cache[36] = _createTextVNode("继续登录 ", -1)),
-                  _createVNode(_sfc_main$2, { name: "arrow" })
+                  _createVNode(_sfc_main$3, { name: "arrow" })
                 ])
               ])) : _createCommentVNode("", true),
               _createElementVNode("div", _hoisted_24, [
@@ -1173,7 +1310,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     disabled: isDisabled.value || ["sync", "check"].includes(key) && login.value.active || key === "sync" && !status.value.cloud_enabled,
                     onClick: ($event) => act(key)
                   }, [
-                    _createVNode(_sfc_main$2, { name: icon }, null, 8, ["name"]),
+                    _createVNode(_sfc_main$3, { name: icon }, null, 8, ["name"]),
                     _createTextVNode(_toDisplayString(label), 1)
                   ], 10, _hoisted_27);
                 }), 64))
@@ -1204,7 +1341,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   onClick: _cache[9] || (_cache[9] = ($event) => select("运行记录"))
                 }, [
                   _cache[42] || (_cache[42] = _createTextVNode("全部记录 ", -1)),
-                  _createVNode(_sfc_main$2, { name: "arrow" })
+                  _createVNode(_sfc_main$3, { name: "arrow" })
                 ])
               ]),
               !history.value.length ? (_openBlock(), _createElementBlock("div", _hoisted_30, "暂无运行记录")) : _createCommentVNode("", true),
@@ -1225,7 +1362,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 _createElementVNode("div", _hoisted_32, [
                   _createElementVNode("h3", null, _toDisplayString(login.value.label), 1),
                   login.value.active ? (_openBlock(), _createElementBlock("span", _hoisted_33, [
-                    _createVNode(_sfc_main$2, { name: "clock" }),
+                    _createVNode(_sfc_main$3, { name: "clock" }),
                     _createTextVNode("剩余 " + _toDisplayString(remaining.value) + " 秒", 1)
                   ])) : _createCommentVNode("", true)
                 ]),
@@ -1263,7 +1400,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     disabled: isDisabled.value || !/^[0-9]{6}$/.test(verifying.value)
                   }, "确认验证", 8, _hoisted_36)
                 ], 32)) : login.value.active ? (_openBlock(), _createElementBlock("div", _hoisted_37, [
-                  _createVNode(_sfc_main$2, {
+                  _createVNode(_sfc_main$3, {
                     name: "clock",
                     size: 32
                   }),
@@ -1278,7 +1415,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     disabled: isDisabled.value,
                     onClick: _cache[12] || (_cache[12] = ($event) => act("login"))
                   }, [
-                    _createVNode(_sfc_main$2, { name: "qr" }),
+                    _createVNode(_sfc_main$3, { name: "qr" }),
                     _createTextVNode(_toDisplayString(login.value.valid ? "重新登录" : "扫码登录"), 1)
                   ], 8, _hoisted_40)) : _createCommentVNode("", true),
                   login.value.state === "WAIT_SCAN" ? (_openBlock(), _createElementBlock("button", {
@@ -1317,7 +1454,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   onClick: _cache[17] || (_cache[17] = ($event) => emit("switch"))
                 }, [
                   _cache[47] || (_cache[47] = _createTextVNode("配置应用 ", -1)),
-                  _createVNode(_sfc_main$2, { name: "arrow" })
+                  _createVNode(_sfc_main$3, { name: "arrow" })
                 ])
               ]),
               _createElementVNode("div", _hoisted_46, [
@@ -1416,7 +1553,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   onClick: _cache[22] || (_cache[22] = ($event) => emit("switch"))
                 }, [
                   _cache[56] || (_cache[56] = _createTextVNode("打开配置 ", -1)),
-                  _createVNode(_sfc_main$2, { name: "arrow" })
+                  _createVNode(_sfc_main$3, { name: "arrow" })
                 ])
               ]),
               current.value === "CookieCloud" ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
@@ -1440,11 +1577,12 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   disabled: isDisabled.value,
                   onClick: _cache[25] || (_cache[25] = ($event) => act("test"))
                 }, "测试通知", 8, _hoisted_63)
-              ], 64)) : (_openBlock(), _createElementBlock("p", _hoisted_64, "点击「打开配置」，进入高级设置调整任务周期、网络重试、浏览器和查询源。"))
+              ], 64)) : (_openBlock(), _createElementBlock("p", _hoisted_64, "点击「打开配置」，进入高级设置检测公网 IP、恢复国内默认查询源或调整任务周期。"))
             ])) : _createCommentVNode("", true)
           ], 64)) : _createCommentVNode("", true),
           __props.configMode && __props.initial ? (_openBlock(), _createBlock(_sfc_main$1, {
             key: 4,
+            api: __props.api,
             initial: __props.initial,
             status: status.value,
             current: current.value,
@@ -1453,7 +1591,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
             onAction: act,
             onSave: _cache[26] || (_cache[26] = ($event) => emit("save", $event)),
             onSwitch: _cache[27] || (_cache[27] = ($event) => emit("switch"))
-          }, null, 8, ["initial", "status", "current", "busy"])) : _createCommentVNode("", true)
+          }, null, 8, ["api", "initial", "status", "current", "busy"])) : _createCommentVNode("", true)
         ], 512)
       ]);
     };

@@ -22,6 +22,7 @@ class Host:
     def __init__(self):
         self.inbox = []
         self.messages = []
+        self.saved_configs = []
         self.systemmessage = SimpleNamespace(put=lambda **msg: self.inbox.append(msg))
 
     def get_data_path(self):
@@ -29,6 +30,10 @@ class Host:
 
     def get_config(self, name):
         return {}
+
+    def update_config(self, config):
+        self.saved_configs.append(config)
+        return True
 
     def post_message(self, **msg):
         self.messages.append(msg)

@@ -1,6 +1,6 @@
 """MoviePilot V2 plugin entry point for 企微可信IP守护."""
 
-from threading import RLock
+from threading import Lock, RLock
 
 from app.core.config import settings
 from app.core.event import Event, eventmanager
@@ -12,7 +12,16 @@ from fastapi import Depends, HTTPException, Response
 from .commands import registration
 from .cookiecloud import CookieCloud
 from .guard import Guard
-from .models import EVENTS, Config, ConfigError, GuardError
+from .ip_manager import diagnose
+from .models import (
+    EVENTS,
+    IP_SOURCES,
+    IP_SOURCES_VERSION,
+    Config,
+    ConfigError,
+    GuardError,
+    migrate_ip_sources,
+)
 from .pushplus import Notifications, PushPlus, resolve_token
 from .storage import Store
 
@@ -26,7 +35,7 @@ class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = "维护多应用可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 和企微指令。"
     plugin_icon = "Wecom_A.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"
@@ -36,6 +45,8 @@ class WeComIPGuard(_PluginBase):
     def __init__(self):
         super().__init__()
         self._lock = RLock()
+        self._probe_lock = Lock()
+        self._migration_pending = False
         self._guard = None
         self._error = ""
         self._lease = None
@@ -63,8 +74,10 @@ class WeComIPGuard(_PluginBase):
         with self._lock:
             self.stop_service()
             self._error = ""
+            self._migration_pending = False
             try:
-                conf = Config.load(config)
+                upgraded = migrate_ip_sources(config)
+                conf = Config.load(upgraded)
                 root = self.get_data_path()
                 if conf.enabled:
                     self._acquire(root)
@@ -81,6 +94,13 @@ class WeComIPGuard(_PluginBase):
                     lambda user, title, text: self._wechat(conf.wechat_source, user, title, text),
                 )
                 self._guard = Guard(conf, store, cloud, notify)
+                if upgraded is not config:
+                    try:
+                        self._migration_pending = not self.update_config(upgraded)
+                    except Exception:
+                        self._migration_pending = True
+                    if self._migration_pending:
+                        self._site(self.plugin_name, "本次已使用国内 IP 查询源，请在高级设置中重新保存配置")
                 self._guard.start()
             except Exception as exc:
                 self.stop_service()
@@ -113,7 +133,12 @@ class WeComIPGuard(_PluginBase):
         return "vue", "dist/assets"
 
     def get_form(self):
-        return None, Config().model()
+        return None, {
+            **Config().model(),
+            "ip_sources_version": IP_SOURCES_VERSION,
+            "_ip_defaults": list(IP_SOURCES),
+            "_ip_pending": self._migration_pending,
+        }
 
     def get_page(self):
         return None
@@ -143,6 +168,7 @@ class WeComIPGuard(_PluginBase):
             }
             for path, method, endpoint, title in (
                 ("/status", "GET", self.status, "企微守护运行概览"),
+                ("/test_ip", "POST", self.test_ip, "仅检测公网 IPv4 出口"),
                 ("/action", "POST", self.action, "执行企微守护操作"),
                 ("/verify", "POST", self.verify, "提交当前企微登录验证"),
             )
@@ -155,6 +181,21 @@ class WeComIPGuard(_PluginBase):
         if not guard:
             return {"enabled": False, "events": EVENTS, "error": self._error or "插件已停止"}
         return guard.status()
+
+    def test_ip(self, payload: dict, response: Response):
+        response.headers["Cache-Control"] = "no-store, private"
+        try:
+            conf = Config.load(
+                {"ip_sources": payload.get("ip_sources"), "timeout": payload.get("timeout", Config.timeout)}
+            )
+        except ConfigError as exc:
+            return {"success": False, "message": str(exc)}
+        if not self._probe_lock.acquire(blocking=False):
+            return {"success": False, "message": "正在检测公网 IP，请稍后再试"}
+        try:
+            return diagnose(conf.ip_sources, conf.timeout)
+        finally:
+            self._probe_lock.release()
 
     def action(self, payload: dict):
         name = payload.get("action")

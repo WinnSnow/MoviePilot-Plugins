@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 from app.db.user_oper import get_current_active_superuser
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from httpx import ASGITransport, AsyncClient
 from wecomipguard import WeComIPGuard
 from wecomipguard.guard import Guard
-from wecomipguard.models import Config, ConfigError, NetworkError
+from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, Config, ConfigError, NetworkError
 from wecomipguard.scheduler import Scheduler
 from wecomipguard.storage import Store
 
@@ -19,13 +19,95 @@ from wecomipguard.storage import Store
 def test_default_model_and_market():
     plugin = WeComIPGuard()
     entry = json.loads((Path(__file__).parents[1] / "package.v2.json").read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == "1.0.0"
+    assert entry["version"] == plugin.plugin_version == "1.0.1"
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []
     assert len(plugin.get_command()) == 10
     assert Config.load(plugin.get_form()[1]) == Config()
+    assert plugin.get_form()[1]["ip_sources"] == list(IP_SOURCES)
     assert not plugin.get_state()
+
+
+@pytest.mark.parametrize("legacy", [list(LEGACY_IP_SOURCES), "\n".join(LEGACY_IP_SOURCES)])
+def test_upgrade_migrates_only_the_original_defaults_once(tmp_path, legacy):
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+    original = {"ip_sources": legacy, "timeout": 12, "untouched": {"test": 1}}
+    plugin.init_plugin(original)
+    assert plugin._guard.config.ip_sources == IP_SOURCES
+    assert original["ip_sources"] == legacy
+    (saved,) = plugin.saved_configs
+    assert saved == {**original, "ip_sources": list(IP_SOURCES), "ip_sources_version": 2}
+    assert {**plugin.get_form()[1], **saved}["ip_sources"] == list(IP_SOURCES)
+    plugin.init_plugin(saved)
+    assert len(plugin.saved_configs) == 1
+    plugin.close()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {},
+        {"ip_sources": ["https://custom.test/check"]},
+        {"ip_sources": [*LEGACY_IP_SOURCES[:2], "https://another.test"]},
+        {"ip_sources": list(reversed(LEGACY_IP_SOURCES))},
+        {"ip_sources_version": 2, "ip_sources": list(LEGACY_IP_SOURCES)},
+    ],
+)
+def test_upgrade_preserves_custom_or_deliberately_selected_sources(tmp_path, config):
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+    plugin.init_plugin(config)
+    assert plugin._guard.config.ip_sources == tuple(config.get("ip_sources", IP_SOURCES))
+    assert not plugin.saved_configs
+    plugin.close()
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_migration_write_failure_keeps_new_runtime_and_form_defaults(tmp_path, monkeypatch, raises):
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+
+    def fail(config):
+        if raises:
+            raise OSError("database error")
+        return False
+
+    monkeypatch.setattr(plugin, "update_config", fail)
+    plugin.init_plugin({"ip_sources": list(LEGACY_IP_SOURCES)})
+    assert plugin._guard.config.ip_sources == IP_SOURCES
+    assert plugin.get_form()[1]["_ip_pending"]
+    assert "重新保存" in plugin.inbox[-1]["message"]
+    plugin.init_plugin({"ip_sources": list(IP_SOURCES)})
+    assert not plugin.get_form()[1]["_ip_pending"]
+    plugin.close()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"ip_sources": []},
+        {"ip_sources": ["http://plain.test"]},
+        {"ip_sources": ["https://user:pass@test.invalid/"]},
+        {"ip_sources": [f"https://test{i}.invalid" for i in range(9)]},
+        {"ip_sources": list(IP_SOURCES), "timeout": 100},
+    ],
+)
+def test_test_ip_checks_inputs_before_request(payload):
+    plugin = WeComIPGuard()
+    response = Response()
+    result = plugin.test_ip(payload, response)
+    assert not result["success"] and "results" not in result
+    assert "no-store" in response.headers["Cache-Control"]
+
+
+def test_only_one_diagnostic_batch():
+    plugin = WeComIPGuard()
+    with plugin._probe_lock:
+        result = plugin.test_ip({"ip_sources": list(IP_SOURCES)}, Response())
+        assert not result["success"] and "正在检测" in result["message"]
 
 
 def test_disabled_does_not_start_and_invalid_config(tmp_path):
@@ -82,8 +164,15 @@ def test_routes_require_active_superuser_and_post_only_verify(rig):
                 assert (await client.get("/status")).status_code == 403
                 assert (await client.post("/action", json={"action": "login"})).status_code == 403
                 assert (await client.post("/verify", json={"code": "000000"})).status_code == 403
+                assert (
+                    await client.post("/test_ip", json={"ip_sources": list(IP_SOURCES)})
+                ).status_code == 403
             app.dependency_overrides.clear()
             assert (await client.get("/verify")).status_code == 405
+            assert (await client.get("/test_ip")).status_code == 405
+            probe = await client.post("/test_ip", json={"ip_sources": []})
+            assert probe.status_code == 200 and not probe.json()["success"]
+            assert "no-store" in probe.headers["Cache-Control"]
             assert not (await client.post("/action", json={"action": "verify"})).json()["success"]
             assert (await client.post("/action", json={"action": "login"})).json()["success"]
             rig.drain(g)

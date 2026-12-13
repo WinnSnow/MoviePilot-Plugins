@@ -4,7 +4,9 @@ import ipaddress
 import json
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import requests
 
@@ -16,6 +18,7 @@ from .models import (
     LoginExpired,
     NetworkError,
     ProtocolError,
+    mask,
     unique,
 )
 
@@ -73,22 +76,66 @@ def query(url, timeout):
             return bytes(buf).decode("utf-8", errors="replace")
 
 
-def detect(sources, timeout, fetch=query, stopped=lambda: False) -> str:
-    sources = unique(sources)
+def _probe(url, timeout, fetch):
+    try:
+        return parse_ip(fetch(url, timeout)), ""
+    except requests.Timeout:
+        return "", "请求超时"
+    except (NetworkError, ProtocolError) as exc:
+        return "", str(exc)
+    except (OSError, requests.RequestException, ValueError):
+        return "", "连接失败"
+
+
+def _consensus(ips, total):
+    """Count all configured sources in the denominator, including failed requests."""
     votes = Counter()
-    for url in sources:
-        if stopped():
-            raise Cancelled()
-        try:
-            ip = parse_ip(fetch(url, timeout))
+    for ip in ips:
+        if ip:
             votes[ip] += 1
-            if votes[ip] > len(sources) // 2:
+            if votes[ip] > total // 2:
                 return ip
-        except (OSError, requests.RequestException, NetworkError, ProtocolError):
-            continue
     if len(votes) > 1:
         raise ProtocolError("公网 IP 查询结果不一致，已暂停更新")
     raise NetworkError("公网 IP 查询成功的来源不足，保留上次记录")
+
+
+def detect(sources, timeout, fetch=None, stopped=lambda: False) -> str:
+    sources = unique(sources)
+
+    def addresses():
+        for url in sources:
+            if stopped():
+                raise Cancelled()
+            yield _probe(url, timeout, fetch or query)[0]
+
+    return _consensus(addresses(), len(sources))
+
+
+def diagnose(sources, timeout):
+    """Check all validated URLs without a WeCom session, storage or notifications."""
+    sources = unique(sources)
+
+    def check(url):
+        ip, error = _probe(url, min(timeout, 10), query)
+        return {"host": urlsplit(url).hostname, "ip": ip, "ip_masked": mask(ip), "error": error}
+
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="WeComIPCheck") as pool:
+        results = list(pool.map(check, sources))
+    try:
+        ip = _consensus((row["ip"] for row in results), len(sources))
+    except ProtocolError:
+        return {"success": False, "message": "查询结果不一致，未选定公网 IPv4", "results": results}
+    except NetworkError:
+        return {"success": False, "message": "有效查询源不足，未选定公网 IPv4", "results": results}
+    agreed = sum(row["ip"] == ip for row in results)
+    return {
+        "success": True,
+        "message": f"{agreed}/{len(sources)} 个查询源一致",
+        "ip": ip,
+        "ip_masked": mask(ip),
+        "results": results,
+    }
 
 
 class UnknownWhitelist(ProtocolError):

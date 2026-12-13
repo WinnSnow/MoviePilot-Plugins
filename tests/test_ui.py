@@ -5,7 +5,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from fastapi import Response
 from playwright.sync_api import sync_playwright
+from wecomipguard import WeComIPGuard, ip_manager
+from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES
 
 ROOT = Path(__file__).parents[1]
 ASSETS = ROOT / "plugins.v2/wecomipguard/dist/assets"
@@ -55,12 +58,9 @@ def screenshot(page, name):
         page.screenshot(path=str(folder / (name + ".png")), full_page=True)
 
 
-def test_federated_components(rig, chromium):
-    rig.local()
-    rig.cloud.data = rig.cookie("cloud")
-    g = rig.build()
-    g.start(threaded=False)
-    rig.drain(g)
+@pytest.fixture
+def ui(rig, chromium):
+    plugin = WeComIPGuard()
     page = chromium.new_page(viewport={"width": 960, "height": 900})
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -82,9 +82,13 @@ def test_federated_components(rig, chromium):
 
     def status(path):
         assert path == "plugin/WeComIPGuard/status"
-        return g.status()
+        return plugin.status(Response())
 
     def action(path, data):
+        if path == "plugin/WeComIPGuard/test_ip":
+            assert set(data) == {"ip_sources", "timeout"}
+            return plugin.test_ip(data, Response())
+        g = plugin._guard
         if path.endswith("/verify"):
             serial = g.submit("verify", **data)
         else:
@@ -99,12 +103,23 @@ def test_federated_components(rig, chromium):
     page.expose_function("runAction", action)
     page.goto("http://localhost/")
     page.wait_for_function("typeof window.mount === 'function'")
+    yield page, plugin
+    page.close()
+    assert not errors
+
+
+def test_federated_components(rig, ui):
+    page, plugin = ui
+    rig.local()
+    rig.cloud.data = rig.cookie("cloud")
+    g = plugin._guard = rig.build()
+    g.start(threaded=False)
+    rig.drain(g)
     page.evaluate("mount('Page')")
     page.get_by_text("8.***.***.8", exact=True).wait_for()
     page.wait_for_function(
         "getComputedStyle(document.querySelector('.wxg')).containerType === 'inline-size'"
     )
-    assert not errors
     screenshot(page, "desktop")
     page.get_by_label("显示 IP").click()
     page.get_by_text("8.8.8.8", exact=True).wait_for()
@@ -155,5 +170,48 @@ def test_federated_components(rig, chromium):
     screenshot(page, "advanced-dark")
     page.get_by_label("关闭", exact=True).click()
     assert page.locator(".wxg").count() == 0
-    assert not errors
-    page.close()
+
+
+def test_read_only_ip_editor_and_restore_while_disabled(rig, ui, monkeypatch):
+    page, plugin = ui
+    plugin._guard = rig.build(enabled=False)
+    values = dict(zip(IP_SOURCES, ["4.4.4.4", "4.4.4.4", "8.8.8.8"], strict=True))
+    monkeypatch.setattr(ip_manager, "query", lambda url, timeout: values[url])
+    initial = {**plugin.get_form()[1], "ip_sources": ["https://custom.test"]}
+    page.evaluate("initial=>mount('Config', initial)", initial)
+    page.get_by_role("button", name="高级设置", exact=True).click()
+    field = page.get_by_label("公网 IP 查询源")
+    assert field.input_value() == "https://custom.test"
+    page.get_by_text("恢复国内默认源", exact=True).click()
+    assert field.input_value().splitlines() == list(IP_SOURCES)
+    page.get_by_text("仅检测 IP", exact=True).click()
+    report = page.get_by_role("status")
+    report.get_by_text("检测到 4.***.***.4").wait_for()
+    assert "8.8.8.8" not in report.inner_text() and "与多数结果不同" in report.inner_text()
+    assert not page.evaluate("!!window.saved") and not rig.peer.posts
+    screenshot(page, "ip-check")
+    page.get_by_label("显示检测 IP").click()
+    assert "4.4.4.4" in report.inner_text() and "8.8.8.8" in report.inner_text()
+    for width in (320, 390, 600, 960):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.locator(".wg-body").evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
+    field.fill("\n".join(IP_SOURCES[1:]))
+    assert not report.count()
+    page.get_by_text("仅检测 IP", exact=True).click()
+    report.get_by_text("查询结果不一致", exact=False).wait_for()
+    assert "8.8.8.8" not in report.inner_text()
+    field.fill("http://invalid.test")
+    page.get_by_text("仅检测 IP", exact=True).click()
+    report.get_by_text("请配置 1 到 8 个 HTTPS", exact=False).wait_for()
+    page.get_by_text("恢复国内默认源", exact=True).click()
+    page.get_by_role("button", name="保存配置").click()
+    saved = page.evaluate("window.saved")
+    assert saved["ip_sources"] == list(IP_SOURCES) and saved["ip_sources_version"] == 2
+    assert not saved["enabled"] and "_ip_defaults" not in saved and "_ip_pending" not in saved
+    assert not plugin._guard.scheduler.jobs and not rig.logs.push
+
+    initial.update(ip_sources=list(LEGACY_IP_SOURCES), _ip_pending=True)
+    page.evaluate("initial=>mount('Config', initial)", initial)
+    page.get_by_role("button", name="高级设置", exact=True).click()
+    assert field.input_value().splitlines() == list(IP_SOURCES)
+    assert "重新保存" in page.get_by_role("alert").inner_text()

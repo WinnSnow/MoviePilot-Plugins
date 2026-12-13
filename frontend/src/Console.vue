@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { version } from '../package.json'
 import Icon from './Icon.vue'
 import Settings from './Settings.vue'
 import { addresses, root, stamp, tabs, unwrap, type Api, type Config, type Status, type Tab } from './types'
@@ -128,7 +129,7 @@ onBeforeUnmount(() => {
       <div class="wg-mark"><Icon name="shield" :size="26"/></div>
       <div class="wg-title">
         <h2>企微可信IP守护</h2>
-        <small>{{ configMode ? '插件配置' : status?.corp_name || status?.corp_id || '企业微信' }} · v1.0.0</small>
+        <small>{{ configMode ? '插件配置' : status?.corp_name || status?.corp_id || '企业微信' }} · v{{ version }}</small>
       </div>
       <div class="wg-tools">
         <button type="button" class="wg-plain" aria-label="刷新状态" @click="refresh">
@@ -305,11 +306,11 @@ onBeforeUnmount(() => {
               <p class="wg-hint">在插件配置中设置个人 Token、企微来源、管理员 UserID 和通知事件。</p>
               <button :disabled="isDisabled" @click="act('test')">测试通知</button>
             </template>
-            <p v-else class="wg-hint">点击「打开配置」，进入高级设置调整任务周期、网络重试、浏览器和查询源。</p>
+            <p v-else class="wg-hint">点击「打开配置」，进入高级设置检测公网 IP、恢复国内默认查询源或调整任务周期。</p>
           </div>
         </template>
       </template>
-      <Settings v-if="configMode && initial" :initial="initial" :status="status" :current="current"
+      <Settings v-if="configMode && initial" :api="api" :initial="initial" :status="status" :current="current"
                 :busy="isDisabled" @select="select" @action="act" @save="emit('save', $event)" @switch="emit('switch')"/>
     </div>
   </section>

@@ -63,7 +63,10 @@ EVENTS = {
     "cc_ok": "定期同步正常",
 }
 DEFAULT_EVENTS = tuple(k for k in EVENTS if k not in {"keepalive", "unchanged", "cc_ok"})
-IP_SOURCES = ("https://api.ipify.org", "https://ipv4.icanhazip.com", "https://checkip.amazonaws.com")
+# Keep the query endpoints on the same side of a domestic/overseas split as WeCom.
+IP_SOURCES = ("https://ipv4.ddnspod.com", "https://v4.ipip.net", "https://ip.3322.net")
+LEGACY_IP_SOURCES = ("https://api.ipify.org", "https://ipv4.icanhazip.com", "https://checkip.amazonaws.com")
+IP_SOURCES_VERSION = 2
 APP_ID = re.compile(r"[1-9][0-9]{0,19}")
 ADMIN_ID = re.compile(r"[A-Za-z0-9._@+-]{1,64}")
 LIMITS = {
@@ -125,6 +128,15 @@ def split_list(value):
     if not isinstance(value, (list, tuple)):
         raise ConfigError("请检查列表配置")
     return unique(str(v).strip() for v in value if str(v).strip())
+
+
+def migrate_ip_sources(raw):
+    """Only migrate the untouched 1.0.0 preset. Explicit choices in newer forms win."""
+    if not raw or "ip_sources_version" in raw or "ip_sources" not in raw:
+        return raw
+    if split_list(raw["ip_sources"]) != LEGACY_IP_SOURCES:
+        return raw
+    return {**raw, "ip_sources": list(IP_SOURCES), "ip_sources_version": IP_SOURCES_VERSION}
 
 
 def valid_url(value: str, https_only=False) -> bool:

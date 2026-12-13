@@ -2,11 +2,11 @@ const currentImports = {};
       const exportSet = new Set(['Module', '__esModule', 'default', '_export_sfc']);
       let moduleMap = {
 "./Config":()=>{
-      dynamicLoadingCss(["Console-D3WXIr7a.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-Ogew0Jqk.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["Console-Cv7KB2Dl.css"], false, './Config');
+      return __federation_import('./__federation_expose_Config-DAM6_fRy.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Page":()=>{
-      dynamicLoadingCss(["Console-D3WXIr7a.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-DCU5l7oh.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["Console-Cv7KB2Dl.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-E4wb8ZwP.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

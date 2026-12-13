@@ -2,13 +2,14 @@
   "WeComIPGuard": {
     "name": "企微可信IP守护",
     "description": "自动维护多应用的企业微信可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 提醒和企微指令。",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "icon": "Wecom_A.png",
     "author": "WinnSnow",
     "labels": "消息通知",
     "level": 1,
     "system_version": ">=2.12.0",
     "history": {
+      "v1.0.1": "默认使用国内 IPv4 查询源，适配国内直连、境外走 VPN 的分流网络。自动迁移旧默认列表，新增只读出口检测。",
       "v1.0.0": "首次发布，支持单企业多应用、保留原白名单、回读校验与登录后补同步。"
     }
   }

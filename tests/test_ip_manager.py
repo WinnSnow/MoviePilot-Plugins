@@ -1,6 +1,16 @@
 import pytest
-from wecomipguard.ip_manager import UnknownWhitelist, detect, merge, parse_ip, public_ipv4, whitelist
-from wecomipguard.models import NetworkError, PermissionDenied, ProtocolError
+import requests
+from wecomipguard import ip_manager
+from wecomipguard.ip_manager import (
+    UnknownWhitelist,
+    detect,
+    diagnose,
+    merge,
+    parse_ip,
+    public_ipv4,
+    whitelist,
+)
+from wecomipguard.models import IP_SOURCES, Cancelled, NetworkError, PermissionDenied, ProtocolError
 
 
 @pytest.mark.parametrize(
@@ -36,6 +46,60 @@ def test_public_ip_majority():
     assert parse_ip("当前 IP：8.8.8.8 来自于：测试") == "8.8.8.8"
     with pytest.raises(ProtocolError):
         parse_ip("<p>503 unavailable on 8.8.8.8</p>")
+
+
+@pytest.mark.parametrize(
+    ("answers", "problem"),
+    [
+        (["9.9.9.9", "8.8.8.8", "9.9.9.9"], None),
+        (["8.8.8.8", "10.0.0.1", "8.8.8.8"], None),
+        (["8.8.8.8", "10.0.0.1", "::1"], NetworkError),
+        (["8.8.8.8", "9.9.9.9", "error"], ProtocolError),
+        (["8.8.8.8", "9.9.9.9", "4.4.4.4"], ProtocolError),
+    ],
+)
+def test_probe_and_sync_share_majority_with_failed_and_duplicate_sources(monkeypatch, answers, problem):
+    mapping = dict(zip(IP_SOURCES, answers, strict=True))
+    monkeypatch.setattr(ip_manager, "query", lambda url, timeout: mapping[url])
+    urls = (*IP_SOURCES, IP_SOURCES[0])
+    report = diagnose(urls, 10)
+    assert len(report["results"]) == 3
+    if problem:
+        assert not report["success"] and "ip" not in report
+        with pytest.raises(problem):
+            detect(urls, 10)
+    else:
+        assert report["success"] and report["ip"] == detect(urls, 10) == answers[0]
+
+
+def test_diagnostic_hides_query_and_does_not_echo_upstream_content(monkeypatch):
+    urls = [f"https://{name}.test/private?key=secret" for name in ("slow", "broken", "invalid")]
+
+    def mock(url, timeout):
+        assert timeout == 10
+        if url == urls[0]:
+            raise requests.Timeout(url)
+        if url == urls[1]:
+            raise requests.ConnectionError(url)
+        return "secret error page with 8.8.8.8"
+
+    monkeypatch.setattr(ip_manager, "query", mock)
+    report = diagnose(urls, 60)
+    assert not report["success"] and "secret" not in str(report) and "/private" not in str(report)
+    assert [r["host"] for r in report["results"]] == ["slow.test", "broken.test", "invalid.test"]
+    assert all(r["error"] and not r["ip"] for r in report["results"])
+
+
+def test_stop_before_next_query():
+    seen = []
+
+    def mock(url, timeout):
+        seen.append(url)
+        return "8.8.8.8"
+
+    with pytest.raises(Cancelled):
+        detect(IP_SOURCES, 10, fetch=mock, stopped=lambda: bool(seen))
+    assert seen == [IP_SOURCES[0]]
 
 
 def test_preserve_cidr_and_existing_dont_claim():

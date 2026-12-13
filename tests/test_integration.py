@@ -8,10 +8,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from fastapi import Response
 from test_cookiecloud import encrypted_document
+from wecomipguard import WeComIPGuard
 from wecomipguard.cookiecloud import CookieCloud
 from wecomipguard.guard import Guard
-from wecomipguard.models import Config, LoginState
+from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, Config, LoginState, migrate_ip_sources
 from wecomipguard.pushplus import Notifications, PushPlus
 
 ORIGINAL_SEND = requests.adapters.HTTPAdapter.send
@@ -31,6 +33,7 @@ def local_peers(monkeypatch):
         logins=0,
         signed_in=False,
         errors=[],
+        routes={},
         qr_stage="QRCODE_SCAN_NEVER",
     )
 
@@ -68,6 +71,9 @@ def local_peers(monkeypatch):
                     return self.respond(
                         encrypted_document(False) if env.cc_enabled else {}, 200 if env.cc_enabled else 503
                     )
+                if host in env.routes:
+                    assert self.command == "GET" and not body and not self.headers.get("Authorization")
+                    return self.respond(*env.routes[host])
                 assert host in ("first.test", "second.test", "third.test")
                 return self.respond({"ip": env.ip})
 
@@ -162,6 +168,8 @@ def local_peers(monkeypatch):
         original = request.url
         u = urlsplit(original)
         assert u.scheme == "https"
+        if u.hostname in env.routes:
+            assert not kwargs.get("proxies")
         request.headers["X-Test-Host"] = u.hostname
         request.url = f"http://127.0.0.1:{httpd.server_port}" + u.path + ("?" + u.query if u.query else "")
         try:
@@ -179,7 +187,7 @@ def local_peers(monkeypatch):
     assert not env.errors
 
 
-def guard(rig):
+def guard(rig, sources=("https://first.test", "https://second.test", "https://third.test")):
     config = Config(
         enabled=True,
         agent_ids=("1000007",),
@@ -190,7 +198,7 @@ def guard(rig):
         corp_id="ww-test",
         browser_check=False,
         timeout=3,
-        ip_sources=("https://first.test", "https://second.test", "https://third.test"),
+        ip_sources=sources,
     )
     cloud = CookieCloud.from_config(config, None)
     notify = Notifications(
@@ -204,6 +212,59 @@ def guard(rig):
     g.start(threaded=False)
     rig.drain(g)
     return g
+
+
+def test_split_routing_upgrade_replaces_only_owned_vpn_ip(rig, local_peers, monkeypatch):
+    env = local_peers
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    env.routes = {urlsplit(url).hostname: (b"8.8.8.8",) for url in LEGACY_IP_SOURCES}
+    env.routes.update(
+        {"ipv4.ddnspod.com": (b"4.4.4.4",), "v4.ipip.net": (b"4.4.4.4",), "ip.3322.net": (b"4.4.4.4\n",)}
+    )
+    old = guard(rig, LEGACY_IP_SOURCES)
+    assert env.writes == [["1.1.1.1", "9.9.9.9", "8.8.8.8"]]
+    old.stop()
+    env.calls.clear()
+    config = Config.load(migrate_ip_sources({"ip_sources": list(LEGACY_IP_SOURCES)}))
+    g = guard(rig, config.ip_sources)
+    assert [host for host, *_ in env.calls if host in env.routes] == ["ipv4.ddnspod.com", "v4.ipip.net"]
+    assert env.writes[-1] == ["1.1.1.1", "9.9.9.9", "4.4.4.4"]
+    assert g.status()["apps"]["1000007"]["owned"] == "4.4.4.4"
+    env.routes["ipv4.ddnspod.com"] = (b"8.8.8.8",)
+    env.routes["v4.ipip.net"] = (b"error", 503)
+    env.calls.clear()
+    g.submit("ip")
+    rig.drain(g)
+    assert [host for host, *_ in env.calls if host in env.routes] == [
+        urlsplit(u).hostname for u in IP_SOURCES
+    ]
+    assert "不一致" in g.last_action["message"] and not g.last_action["success"]
+    assert g.status()["ip"] == "4.4.4.4" and len(env.writes) == 2
+    g.stop()
+
+
+def test_read_only_draft_probe_with_plugin_disabled(local_peers, tmp_path):
+    env = local_peers
+    env.routes = {
+        "ipv4.ddnspod.com": (b"4.4.4.4",),
+        "v4.ipip.net": (b"4.4.4.4",),
+        "ip.3322.net": (b"8.8.8.8\n",),
+    }
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+    plugin.init_plugin({"enabled": False, "ip_sources": ["https://saved.test"]})
+    state = plugin._guard.store.snapshot()
+    response = Response()
+    report = plugin.test_ip({"ip_sources": list(IP_SOURCES), "timeout": 2}, response)
+    assert report["success"] and report["ip"] == "4.4.4.4"
+    assert [row["ip"] for row in report["results"]] == ["4.4.4.4", "4.4.4.4", "8.8.8.8"]
+    assert sorted(env.calls) == sorted((host, "GET", "/") for host in env.routes)
+    assert not env.push and not env.writes and not plugin.saved_configs
+    assert plugin._guard.store.snapshot() == state and not plugin._guard.scheduler.jobs
+    assert plugin._guard.config.ip_sources == ("https://saved.test",)
+    assert not plugin.inbox and "no-store" in response.headers["Cache-Control"]
+    plugin.close()
 
 
 def test_http_cloud_cookie_rotation_ip_migration_and_restart(rig, local_peers):

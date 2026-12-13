@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { numeric, stamp, unique, type AppInfo, type Config, type Status, type Tab } from './types'
+import { numeric, stamp, unique, type Api, type AppInfo, type Config, type Status, type Tab } from './types'
 import Icon from './Icon.vue'
+import IpSources from './IpSources.vue'
 
-const props = defineProps<{ initial: Config; status?: Status; current: Tab; busy: boolean }>()
+type FormConfig = Config & { _ip_defaults?: string[]; _ip_pending?: boolean }
+const props = defineProps<{ api: Api; initial: FormConfig; status?: Status; current: Tab; busy: boolean }>()
 const emit = defineEmits(['save', 'action', 'select', 'switch'])
-const model = ref<Config>(JSON.parse(JSON.stringify(props.initial)))
+const { _ip_defaults: defaults, _ip_pending: pending, ...initial } = props.initial
+const model = ref<Config>(JSON.parse(JSON.stringify(initial)))
 const join = (value: unknown, separator = ', ') => Array.isArray(value) ? value.join(separator) : String(value || '')
 const admins = ref(join(model.value.admins))
 const ids = ref(join(model.value.agent_ids))
-const sources = ref(join(model.value.ip_sources, '\n'))
+const sources = ref(join(pending ? defaults : model.value.ip_sources, '\n'))
 const delays = ref(join(model.value.retry_delays))
 const error = ref('')
 const selected = computed(() => unique(ids.value))
@@ -181,11 +184,7 @@ function save() {
       </div>
     </section>
     <template v-if="current === '高级设置'">
-      <section class="wg-panel">
-        <h3>公网 IPv4 查询源</h3>
-        <p class="wg-hint">每行一个 HTTPS 地址。多个来源需过半数返回同一公网 IPv4 才会写入。</p>
-        <label class="wg-field"><textarea v-model="sources" aria-label="公网 IP 查询源" rows="4"/></label>
-      </section>
+      <IpSources v-model="sources" :api="api" :defaults="defaults" :pending="pending" :timeout="model.timeout"/>
       <section class="wg-panel">
         <h3>任务周期和重试</h3>
         <div class="wg-fields">
