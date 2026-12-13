@@ -294,3 +294,31 @@ def test_application_receipts_on_phone(rig, ui):
     for width in (320, 390, 960):
         page.set_viewport_size({"width": width, "height": 800})
         assert page.locator(".wg-body").evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
+
+
+def test_select_named_wechat_channel_and_correct_invalid_old_value(ui, rig):
+    page, plugin = ui
+    plugin._guard = rig.build()
+    initial = {
+        **rig.config.model(),
+        "wechat_source": "企业微信",
+        "_wechat_sources": ["单测应用", "通知专用"],
+    }
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("initial=>mount('Config',initial)", initial)
+    page.get_by_role("button", name="通知设置", exact=True).click()
+    picker = page.get_by_label("企微消息来源")
+    page.get_by_text("原来源与 MP 渠道名称不匹配", exact=False).wait_for()
+    assert picker.input_value() == "企业微信"
+    assert picker.locator("option:checked").is_disabled()
+    picker.evaluate("element => element.scrollIntoView({block:'center'})")
+    screenshot(page, "channel")
+    picker.select_option("单测应用")
+    assert not page.get_by_text("原来源与 MP 渠道名称不匹配", exact=False).count()
+    page.get_by_role("button", name="保存配置").click()
+    saved = page.evaluate("window.saved")
+    assert saved["wechat_source"] == "单测应用" and saved["admins"] == ["admin"]
+    assert "_wechat_sources" not in saved
+    page.evaluate("initial=>mount('Config',initial)", saved)
+    page.get_by_role("button", name="通知设置", exact=True).click()
+    assert page.get_by_label("企微消息来源").input_value() == "单测应用"

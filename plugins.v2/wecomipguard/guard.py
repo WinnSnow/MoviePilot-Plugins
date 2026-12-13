@@ -185,6 +185,7 @@ class Guard:
                 "cloud_enabled": self.config.cc_enabled,
                 "push_enabled": self.config.push_enabled,
                 "wechat_configured": bool(self.config.wechat_source and self.config.admins),
+                "wechat_issue": self.gate.last_issue,
                 "events": EVENTS,
                 "poll_seconds": self.config.poll_seconds,
                 "last_action": self.last_action,
@@ -299,6 +300,7 @@ class Guard:
                 and not isinstance(exc, AppNetworkError)
             ):
                 self._unexpected(group, exc, record=not title)
+        reply = text
         if title:
             self.store.record(title, text, level, ip_result=True)
             text = text.partition("\n")[0]
@@ -311,7 +313,7 @@ class Guard:
                 "at": int(self.clock()),
             }
         if user:
-            self._reply(name, user, text, prior_qr, level)
+            self._reply(name, user, reply, prior_qr, level)
 
     def _reply(self, name, user, text, prior_qr, level):
         command = COMMAND_NAMES[name]

@@ -19,7 +19,7 @@ from wecomipguard.storage import Store
 def test_default_model_and_market():
     plugin = WeComIPGuard()
     entry = json.loads((Path(__file__).parents[1] / "package.v2.json").read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == "1.0.3"
+    assert entry["version"] == plugin.plugin_version == "1.0.4"
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []

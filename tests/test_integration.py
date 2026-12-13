@@ -36,6 +36,10 @@ def local_peers(monkeypatch):
         tokens=0,
         uploads=0,
         writes=[],
+        open_apps={},
+        detail_errors={},
+        detail_reads=[],
+        save_error=None,
         cc_enabled=True,
         logins=0,
         signed_in=False,
@@ -176,7 +180,16 @@ def local_peers(monkeypatch):
                         "data": {
                             "default_app": [],
                             "custom_app": [],
-                            "openapi_app": [entry],
+                            "openapi_app": [
+                                {
+                                    "app_id": int(app_id),
+                                    "app_open_id": agent,
+                                    "corp_id": "ww-test",
+                                    "name": f"测试 {i}",
+                                }
+                                for i, (app_id, agent) in enumerate(env.open_apps.items())
+                            ]
+                            or [entry],
                             "corp_name": "测试企业",
                             "testUser": False,
                         }
@@ -185,7 +198,30 @@ def local_peers(monkeypatch):
                         "Set-Cookie": "wwrtx.keep=rotated; Path=/wework_admin; Secure; HttpOnly; SameSite=Lax"
                     },
                 )
-            if path == "/apps/getCorpAppV2":
+            if path in ("/apps/getCorpAppV2", "/apps/getOpenApiApp"):
+                assert self.command == "GET" and not body
+                app = query["app_id"][0]
+                env.detail_reads.append((path, app))
+                if path == "/apps/getOpenApiApp":
+                    assert query["bind_mini_program"] == ["false"]
+                if path in env.detail_errors:
+                    return self.respond(
+                        {"result": {"errCode": env.detail_errors[path], "message": "private-response"}}
+                    )
+                if env.open_apps:
+                    assert app in env.open_apps
+                    detail = {
+                        "app_id": app,
+                        "app_open_id": env.open_apps[app],
+                        "corp_id": "ww-test",
+                        "white_ip_list": {"ip": env.raw},
+                    }
+                    return self.respond(
+                        {
+                            "result": {"errCode": 0},
+                            "data": detail if path.endswith("getOpenApiApp") else {"app": detail},
+                        }
+                    )
                 assert query["app_id"] == [env.app]
                 assert "wwrtx.keep=rotated" in cookies
                 return self.respond(
@@ -194,6 +230,10 @@ def local_peers(monkeypatch):
             if path == "/apps/saveIpConfig":
                 params = parse_qs(body.decode())
                 assert params["app_id"] == [env.app] and self.command == "POST"
+                if env.save_error:
+                    return self.respond(
+                        {"result": {"errCode": env.save_error, "message": "private-response"}}
+                    )
                 env.raw = params["ipList[]"]
                 env.writes.append(env.raw)
                 return self.respond({"data": {"reject_subadmin_ids": [], "ipList": env.raw}})
@@ -633,3 +673,104 @@ def test_invalid_image_receipt_falls_back_to_pushplus_once(application_plugin, l
     assert len(env.application) == 1 and env.uploads == 1
     assert "未确认二维码图片上传" in env.push[0]["content"] and env.push[0]["template"] == "html"
     assert "可信 IP 失效" not in env.push[0]["title"]
+
+
+def test_managed_ids_for_two_open_apps_reconcile_and_retry(application_plugin, local_peers, rig, caplog):
+    from dataclasses import replace
+
+    host, env = application_plugin, local_peers
+    g = host.guard
+    env.open_apps = {env.app: 1000007, "5629500000000009": 1000009}
+    env.raw.append(env.ip)
+    g.config = replace(g.config, agent_ids=("1000007", "1000009"))
+    g.store.save_session(rig.cookie("test-only"), "")
+    g.login.check(startup=True)
+    caplog.set_level("INFO", logger="wecomipguard")
+    for action in ("preview", "ip"):
+        g.submit(action)
+        rig.drain(g)
+        assert g.last_action["success"]
+    assert "2/2 个应用可信 IP 已一致" in g.last_action["message"]
+    assert env.detail_reads == [("/apps/getOpenApiApp", app) for app in env.open_apps] * 2
+    assert not env.writes and not g.status()["pending"]
+    assert "AgentID 1000007，管理 ID " + env.app in caplog.text
+    assert "8.8.8.8" not in caplog.text
+    env.raw.remove(env.ip)
+    env.detail_reads.clear()
+    g.submit("retry", app_id="1000007")
+    rig.drain(g)
+    assert env.detail_reads == [("/apps/getOpenApiApp", env.app)] * 3
+    assert env.writes == [["1.1.1.1", "9.9.9.9", "8.8.8.8"]]
+    assert "已更新 1 个" in g.last_action["message"]
+    host.send("/wxip")
+    assert "无需更新" in env.application[-1]["text"]["content"] and len(env.writes) == 1
+
+
+def test_refused_read_cannot_be_inferred_from_cache(application_plugin, local_peers, rig, caplog):
+    host, env = application_plugin, local_peers
+    g = host.guard
+    env.open_apps = {env.app: 1000007}
+    env.raw.append(env.ip)
+    g.store.save_session(rig.cookie("test-only"), "")
+    g.login.check(startup=True)
+    g.submit("ip")
+    rig.drain(g)
+    assert "无需更新" in g.last_action["message"]
+    env.detail_errors = {"/apps/getOpenApiApp": -100, "/apps/getCorpAppV2": 103}
+    env.detail_reads.clear()
+    host.send("/wxip")
+    assert not env.writes and g.status()["pending"] == ["1000007"]
+    assert env.detail_reads == [(path, env.app) for path in env.detail_errors]
+    message = g.status()["apps"]["1000007"]["error"]
+    for field in ("读取白名单失败，未提交", "getCorpAppV2", "errCode=103", "getOpenApiApp", "errCode=-100"):
+        assert field in message and field in caplog.text
+    assert "private-response" not in caplog.text + g.store.path.read_text()
+    assert not g.last_action["success"] and "失败 1 个" in g.last_action["message"]
+    assert "读取白名单失败" in env.application[-1]["text"]["content"]
+    del env.detail_errors["/apps/getCorpAppV2"]
+    g.submit("ip")
+    rig.drain(g)
+    assert not g.status()["pending"] and "无需更新" in g.last_action["message"]
+    assert not env.writes
+
+
+def test_legacy_detail_rejection_tries_read_only_open_api_then_pins_for_verification(rig, local_peers):
+    env = local_peers
+    env.detail_errors = {"/apps/getCorpAppV2": -100}
+    g = guard(rig)
+    assert env.detail_reads == [("/apps/getCorpAppV2", env.app)] + [("/apps/getOpenApiApp", env.app)] * 4
+    assert len(env.writes) == 1 and not g.status()["pending"]
+    g.stop()
+
+
+def test_write_rejection_keeps_pending_and_reports_phase(rig, local_peers, caplog):
+    env = local_peers
+    env.save_error = -321
+    g = guard(rig)
+    assert g.status()["pending"] == ["1000007"] and not env.writes
+    assert sum(path == "/apps/saveIpConfig" for _, _, path in env.calls) == 1
+    error = g.status()["apps"]["1000007"]["error"]
+    assert "提交白名单未确认" in error and "saveIpConfig" in error and "errCode=-321" in error
+    assert "private-response" not in caplog.text + g.store.path.read_text()
+    g.stop()
+
+
+def test_mp_channel_choice_uses_saved_name_and_rejects_other_known_sources(
+    application_plugin, local_peers, caplog
+):
+    host, env = application_plugin, local_peers
+    host.channels.append(
+        SimpleNamespace(name="机器人", type="wechat", enabled=True, config={"WECHAT_MODE": "bot"})
+    )
+    form = host.plugin.get_form()[1]
+    assert form["_wechat_sources"] == ["未指定渠道", "单测应用"]
+    assert "app-test-only" not in str(form)
+    host.send("/wxstatus", source="未指定渠道")
+    assert not env.calls and "选择 MP 渠道「未指定渠道」" in caplog.text
+    assert "来源不匹配" in host.guard.status()["wechat_issue"]
+    host.send("/wxstatus", source="private-unverified-data")
+    assert not env.calls and "private-unverified-data" not in caplog.text
+    host.send("/wxstatus", source=" 单测应用 ")
+    assert len(env.application) == 1 and not host.guard.status()["wechat_issue"]
+    host.channels.append(host.channels[0])
+    assert host.plugin.get_form()[1]["_wechat_sources"] == ["单测应用"]

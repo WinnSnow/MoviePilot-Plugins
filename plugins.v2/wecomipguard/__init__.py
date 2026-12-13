@@ -11,7 +11,7 @@ from fastapi import Depends, HTTPException, Response
 
 from .commands import registration
 from .cookiecloud import CookieCloud
-from .delivery import WeComSender
+from .delivery import WeComSender, channel_names
 from .guard import Guard
 from .ip_manager import diagnose
 from .models import (
@@ -36,7 +36,7 @@ class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = "维护多应用可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 和企微指令。"
     plugin_icon = "Wecom_A.png"
-    plugin_version = "1.0.3"
+    plugin_version = "1.0.4"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"
@@ -147,6 +147,7 @@ class WeComIPGuard(_PluginBase):
             "ip_sources_version": IP_SOURCES_VERSION,
             "_ip_defaults": list(IP_SOURCES),
             "_ip_pending": self._migration_pending,
+            "_wechat_sources": channel_names(),
         }
 
     def get_page(self):

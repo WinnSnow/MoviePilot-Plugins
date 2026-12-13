@@ -1,4 +1,4 @@
-# 企微可信IP守护 · WeComIPGuard 1.0.3
+# 企微可信IP守护 · WeComIPGuard 1.0.4
 
 MoviePilot V2 插件，面向单企业、多应用、动态公网 IPv4 的内网或 VPN 部署。插件通过企微管理后台维护可信 IP。它保留固定地址和其他服务器的地址，只替换自己添加并回读确认的地址。
 
@@ -35,7 +35,7 @@ https://github.com/WinnSnow/MoviePilot-Plugins
 
 ### 使用本地仓库
 
-1. 将 `WeComIPGuard-v1.0.3.zip` 解压到一个目录。也可以直接使用本项目根目录。目录下应当同时存在 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。
+1. 将 `WeComIPGuard-v1.0.4.zip` 解压到一个目录。也可以直接使用本项目根目录。目录下应当同时存在 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。
 2. 将**仓库根目录**加入 MoviePilot 的 `PLUGIN_LOCAL_REPO_PATHS`。已有其他路径时用英文逗号分隔。使用容器时填写容器内路径，源仓库与 MP 运行目录分开。
 3. 重启 MP，在插件市场查找「企微可信IP守护」并安装。打开插件配置，检查企业 ID、CookieCloud、通知和应用选择，最后启用并保存。
 
@@ -85,7 +85,7 @@ python -m playwright install chromium
 ### 配置并测试收发
 
 1. 在 MP 的通知渠道中确认已启用企微**自建应用**，回调能接收文字命令，发信人位于应用可见范围内。插件复用该渠道的企业 ID、AgentID 和应用 Secret。使用官方 `qyapi.weixin.qq.com` 直连，忽略环境代理和渠道自定义代理。
-2. 在「插件配置 → 通知设置」填写**企微消息来源**和**管理员 UserID**。来源取 MP 日志「收到来自 … 的微信消息」中的渠道名称，UserID 取同一条消息的 `userid`。若 MP 渠道指定了管理员，该用户也须在其中。渠道重名、未启用或机器人模式会影响回复。
+2. 在「插件配置 → 通知设置」选择**企微消息来源**并填写**管理员 UserID**。来源取 MP 日志「收到来自 … 的微信消息」中的渠道名称，UserID 取同一条消息的 `userid`。若 MP 渠道指定了管理员，该用户也须在其中。下拉列表仅包含名称唯一、已启用的自建应用渠道。取不到可选项时仍支持手填。
 3. 打开个人 PushPlus，核对接收账号。保存后在应用里发送 `/wxstatus`，应由原应用向发起人返回登录状态、脱敏公网 IP、待同步数量与 CookieCloud 状态。再发送 `/wxtest`，核对 PushPlus 测试消息和企微的测试结果。
 4. 在「插件详情 → 通知设置」查看企微接口回执与最近指令回复。点「查看企微记录」核对执行结果。接口接受消息后，还需在手机上确认实际收件。
 
@@ -132,7 +132,9 @@ MP 的 `command.py` 显示「执行完成」只表示宿主完成了命令分发
 企微回复 · /wxstatus · 企微应用已接受文字
 ```
 
-若出现「来源不匹配」或「未匹配已配置的管理员 UserID」，先检查通知设置。HTTP 入口日志里的 `source=None` 表示入口参数为空，插件按企微模块解析出的渠道名核对。若有「企微发送失败」，查看同一时间的拒绝原因、备用通知和站内提醒。即使两种外部推送都失败，MP 运行记录仍保留脱敏命令结果。有效二维码只在登录管理页和选定的个人消息中呈现。
+若出现「来源不匹配」，指令已到插件，来源校验拦下了本次操作。打开「通知设置」，选择与发信应用对应的 MP 渠道，保存后再发 `/wxstatus`。HTTP 入口日志里的 `source=None` 表示入口参数为空，插件按企微模块解析出的渠道名核对。若有「企微发送失败」，查看同一时间的拒绝原因、备用通知和站内提醒。即使两种外部推送都失败，MP 运行记录仍保留脱敏命令结果。有效二维码只在登录管理页和选定的个人消息中呈现。
+
+<img src="https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/channel.png" width="320" alt="旧渠道名未匹配时，重新选择企微消息来源">
 
 ## 同步 IP 与查看日志
 
@@ -152,6 +154,16 @@ MoviePilot 的插件日志中可搜索 `wecomipguard` 或 `企微可信IP守护`
 <img src="https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/sync-skip.png" width="320" alt="手机端显示可信 IP 已一致，无需更新"> <img src="https://raw.githubusercontent.com/WinnSnow/MoviePilot-Plugins/main/docs/images/sync-logs.png" width="320" alt="逐个应用的 IP 比对记录">
 
 ## 可信 IP 更新方式
+
+升级后遇到读取失败，可以先在「插件配置 → 应用管理」点「获取应用」，核对 AgentID 和后台管理 ID。到「插件详情 → 应用管理」先做只读预览，对照企微后台的实际白名单。预览成功后再执行同步。
+
+| 日志阶段 | 如何判断 |
+|---|---|
+| 读取白名单失败，未提交 | 未取得有效名单，尚未判断相同与否。本地缓存的 IP 相同也会保留待同步。可对照 `getOpenApiApp` 或 `getCorpAppV2` 后的错误码、管理 ID 和应用权限排查。 |
+| 可信 IP 已一致，无需更新 | 最新读取结果已覆盖出口，计为成功，跳过保存。提交前复核发现其他管理员已经补齐地址时也按此处理。 |
+| 提交前复核失败，未提交 | 初次读取发现缺失，二次读取失败，本次未发送保存请求。 |
+| 提交白名单未确认 | `saveIpConfig` 没有返回明确成功回执。先核对后台实际列表。 |
+| 已提交，回读失败 | 已提交保存请求，尚未确认结果。下次同步会先重新读取。 |
 
 - 可指定 1 至 8 个 HTTPS 查询地址，支持纯 IPv4 和含单个 IP 字段的 JSON 等常见响应。正式同步按配置顺序查询，超过全部去重地址半数返回同一个公网 IPv4 即采用。单个地址以该源为准。失败、内网地址及 IPv6 均不计有效票。没有多数结果时保留上次记录并跳过写入。「仅检测 IP」会并行查询全部地址，单源请求超时取配置值与 10 秒的较小值。
 - AgentID 和后台管理 ID 有时不同。插件从应用列表和详情解析对应关系，核对企业与应用后使用后台管理 ID 读写。若企微未提供 AgentID 映射，可直接勾选获取的应用，或填写管理后台 URL 中 `#apps/modApiApp/` 后的数字 ID。不要为同一应用重复配置两种 ID。

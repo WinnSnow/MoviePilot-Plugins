@@ -210,3 +210,73 @@ def test_malformed_whitelist_never_falls_back_to_implicit_empty(monkeypatch):
         monkeypatch.setattr(client, "_json", malformed)
         with pytest.raises(UnknownWhitelist):
             client.read_ips(APP_ID)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"app_id": APP_ID, "app_open_id": 1000001},
+        {"app_id": int(APP_ID), "app_open_id": 1000001, "agentid": "1000001"},
+        {"appId": APP_ID, "open_app_id": "1000001"},
+        {"app_id": "1000001", "app_open_id": APP_ID},
+        {"app_id": "opaque", "app_open_id": APP_ID, "agent_id": 1000001},
+        {"app_id": APP_ID, "agentid": 1000001},
+    ],
+)
+def test_received_catalog_keeps_admin_id_separate_from_agent(row):
+    identity = catalog({"data": {**DATA, "openapi_app": [{**row, "name": "Demo", "corp_id": CORP}]}})
+    app = identity.resolve("1000001")
+    assert app.app_id == APP_ID and app.agent_id == "1000001" and identity.resolve(APP_ID) == app
+    assert extract_ips({**row, "white_ip_list": {"ip": ["1.1.1.1"]}}, APP_ID) == ["1.1.1.1"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"app_id": APP_ID, "app_open_id": "5629500000000002"}],
+        [{"app_id": APP_ID, "app_open_id": 1000001, "agentid": 1000005}],
+        [{"app_id": APP_ID, "agentid": 1000001}, {"app_id": APP_ID, "agentid": 1000002}],
+    ],
+)
+def test_ambiguous_ownership_stops_before_writing(rows):
+    with pytest.raises(IdentityError):
+        catalog({"data": {**DATA, "openapi_app": rows}})
+
+
+@pytest.mark.parametrize(
+    ("err", "exc"),
+    [
+        (-3, LoginExpired),
+        (-4, ProtocolError),
+        (403, PermissionDenied),
+        (60020, PermissionDenied),
+        (60011, PermissionDenied),
+        ("no-secret-output", ProtocolError),
+    ],
+)
+def test_read_rejection_does_not_repeat_sensitive_or_ambiguous_requests(monkeypatch, err, exc):
+    client = WeCom(Config())
+    calls = []
+
+    def fetch(*args):
+        calls.append(args[1])
+        return {"result": {"errCode": err, "message": "private-response"}}
+
+    monkeypatch.setattr(client, "_json", fetch)
+    with pytest.raises(exc) as info:
+        client.read_ips(APP_ID)
+    assert len(calls) == 1 and not client._checked_ids
+    assert "private-response" not in str(info.value) and "no-secret-output" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "field", [{"corp_id": "unknown"}, {"app_id": "5629500000000003"}, {"agent_id": "1000008"}]
+)
+def test_open_detail_rejects_conflicting_catalog_data(monkeypatch, field):
+    client = WeCom(Config())
+    client.corp = CORP
+    client._agents[APP_ID] = "1000001"
+    monkeypatch.setattr(client, "_json", lambda *args: {"data": {**field, "white_ip_list": {"ip": []}}})
+    with pytest.raises(IdentityError):
+        client.read_ips(APP_ID)
+    assert not client._checked_ids

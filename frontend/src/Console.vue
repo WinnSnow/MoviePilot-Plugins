@@ -354,6 +354,7 @@ onBeforeUnmount(() => {
                 <button class="wg-link" @click="filter = '企微'; select('运行记录')">查看企微记录 <Icon name="arrow"/></button>
               </div>
               <p>{{ status.wechat_configured ? status.health?.wechat || '等待首次发送' : '请先配置企微消息来源和管理员 UserID' }}</p>
+              <p v-if="status.wechat_issue" class="wg-note wg-warn">{{ status.wechat_issue }}</p>
               <div v-if="lastReply" class="wg-log">
                 <div class="wg-line"><i :class="lastReply.level === 'info' ? 'ok' : 'wait'"/><b>最近指令回复</b><time>{{ stamp(lastReply.at, true) }}</time></div>
                 <p>{{ lastReply.message }}</p>

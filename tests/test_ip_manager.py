@@ -374,3 +374,16 @@ def test_periodic_and_manual_ip_failure_share_one_incident_and_retry(rig):
     rig.peer.ip = "8.8.8.8"
     g._execute("ip")
     assert "retry_ip" not in g.scheduler.jobs
+
+
+def test_concurrent_admin_already_added_target_avoids_save_and_claim(rig):
+    rig.local()
+    g = rig.build(agent_ids=("1000001",))
+    g.login.check(startup=True)
+    reads = iter([["1.1.1.1"], ["1.1.1.1", "8.8.8.8"]])
+    g.login.client.read_ips = lambda app_id: next(reads)
+    g.submit("ip")
+    rig.drain(g)
+    app = g.status()["apps"]["1000001"]
+    assert not app["owned"] and not app["pending"] and app["current"] == ["1.1.1.1", "8.8.8.8"]
+    assert "无需更新" in app["decision"] and "write_at" not in app and not rig.peer.posts

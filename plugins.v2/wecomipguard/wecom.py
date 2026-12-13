@@ -24,12 +24,14 @@ from .models import (
     PermissionDenied,
     ProtocolError,
 )
+from .storage import log_event
 
 AJAX = {"lang": "zh_CN", "f": "json", "ajax": "1"}
 QR_PATH = ADMIN + "/wwqrlogin/mng/qrcode"
 QR_KEY = re.compile(r"[\w.=-]{1,512}", re.ASCII)
 CORP_KEYS = ("corp_id", "corpId", "corpid", "corp_open_id")
-ID_KEYS = ("app_open_id", "open_app_id", "app_id", "appId", "appid")
+ID_KEYS = ("app_id", "appId", "appid")
+OPEN_KEYS = ("app_open_id", "open_app_id")
 AGENT_KEYS = ("agent_id", "agentid", "agentId", "agentIdStr")
 
 
@@ -47,6 +49,30 @@ def first(obj, fields, pattern=None):
     return ""
 
 
+def application_ids(row):
+    """Return the administrative ID for /apps requests and the AgentID for sending."""
+    internal = first(row, ID_KEYS, APP_ID)
+    opened = first(row, OPEN_KEYS, APP_ID)
+    agent = first(row, AGENT_KEYS, APP_ID)
+    if internal and opened and internal != opened:
+        # A numeric app_id can be the long management ID, while app_open_id
+        # identifies the short AgentID. Other responses use an opaque app_id.
+        if agent == opened:
+            return internal, agent
+        if agent == internal:
+            return opened, agent
+        if not agent and len(internal) >= 8 and len(opened) < 8:
+            return internal, opened
+        if not agent and len(opened) >= 8 and len(internal) < 8:
+            return opened, internal
+        raise IdentityError("管理 ID 与 AgentID 关系不明确，请在企微后台核对应用")
+    return internal or opened, agent
+
+
+class AdminRejected(ProtocolError):
+    """A nonzero response code, never the remote message or response body."""
+
+
 def envelope(payload: dict) -> bool:
     """Find explicit error signals before using data-only replies."""
     positive = False
@@ -59,13 +85,21 @@ def envelope(payload: dict) -> bool:
             for key in ("errcode", "errCode", "ret", "retCode", "retcode"):
                 if key not in obj:
                     continue
-                code = str(obj[key])
+                code = str(obj[key]).strip()
+                numeric = bool(re.fullmatch(r"-?[0-9]{1,10}", code))
+                detail = f"（{key}={code}）" if numeric else ""
                 if code in {"-3", "401", "42001", "40014", "NOT_LOGIN", "LOGIN_REQUIRED"}:
-                    raise LoginExpired("管理后台登录已过期")
-                if code in {"403", "48002", "60011", "NO_PERMISSION"}:
-                    raise PermissionDenied("请检查企微应用管理权限")
+                    raise LoginExpired(f"管理后台登录已过期{detail}")
+                if code in {"403", "48002", "60011", "60020", "NO_PERMISSION"}:
+                    if code == "60020":
+                        raise PermissionDenied("企微拒绝当前出口（60020）")
+                    raise PermissionDenied(f"请检查企微应用管理权限{detail}")
+                if code == "-4":
+                    raise ProtocolError(f"企微拒绝请求{detail}，请检查登录状态与管理权限")
                 if code != "0":
-                    raise ProtocolError("企微拒绝了本次请求")
+                    if not numeric:
+                        raise ProtocolError("企微应答错误码格式异常")
+                    raise AdminRejected(f"企微拒绝请求{detail}")
                 positive = True
             if "success" in obj:
                 if obj["success"] is not True:
@@ -113,17 +147,19 @@ def catalog(payload):
         for row in entries:
             if not isinstance(row, dict):
                 raise ProtocolError("企微应用信息格式异常")
-            app_id = first(row, ID_KEYS, APP_ID)
+            app_id, agent = application_ids(row)
             if not app_id:
                 continue
-            agent = first(row, AGENT_KEYS, APP_ID)
             name = first(row, ("name", "app_name", "appName", "title")) or app_id
             current = first(row, CORP_KEYS)
             if current:
                 corps.add(current)
             app = Application(app_id, name, agent)
-            if app_id in apps and apps[app_id].agent_id and not agent:
-                continue
+            if app_id in apps and apps[app_id].agent_id:
+                if agent and agent != apps[app_id].agent_id:
+                    raise IdentityError("同一管理 ID 对应多个 AgentID，暂停写入")
+                if not agent:
+                    continue
             apps[app_id] = app
     if len(corps) > 1 or (corp and corps and corp not in corps):
         raise IdentityError("企微返回多个企业身份，已停止操作")
@@ -142,7 +178,7 @@ def extract_ips(data, app_id: str):
     app = data.get("app", data)
     if not isinstance(app, dict):
         raise UnknownWhitelist("应用详情格式异常")
-    returned_id = first(app, ID_KEYS, APP_ID)
+    returned_id, _ = application_ids(app)
     if returned_id and returned_id != app_id:
         raise IdentityError("后台响应的应用与请求不匹配")
     choices = []
@@ -196,6 +232,8 @@ class WeCom:
         self._tl_key = ""
         self._status = ""
         self._checked_ids = set()
+        self._agents = {}
+        self._detail_paths = {}
 
     @property
     def cookies(self):
@@ -236,11 +274,14 @@ class WeCom:
         return response
 
     def _json(self, method, path, params=None, **kwargs):
+        headers = {"X-Requested-With": "XMLHttpRequest"}
+        if path.startswith("/apps/"):
+            headers.update({"Origin": ORIGIN, "Cache-Control": "no-cache"})
         response = self._request(
             method,
             ADMIN + path,
             params=AJAX if params is None else params,
-            headers={"X-Requested-With": "XMLHttpRequest"},
+            headers=headers,
             **kwargs,
         )
         if 300 <= response.status_code < 400:
@@ -281,19 +322,58 @@ class WeCom:
         if not identity.corp_id:
             raise IdentityError("未能从已登录的企微后台确认企业 ID")
         self.corp = identity.corp_id
+        self._agents = {app.app_id: app.agent_id for app in identity.apps}
+        self._detail_paths.clear()
+        self._checked_ids.clear()
         return identity
 
     def _details(self, app_id):
         if not APP_ID.fullmatch(app_id):
             raise ProtocolError("管理 ID 无效")
-        reply = self._json("GET", "/apps/getCorpAppV2", {**AJAX, "app_id": app_id})
-        envelope(reply)
+        # Pin the same read endpoint for the preflight, submit check and readback.
+        path = self._detail_paths.get(app_id)
+        if path:
+            return self._fetch_details(path, app_id)
+        paths = ("getCorpAppV2", "getOpenApiApp")
+        if self._agents.get(app_id):
+            paths = paths[::-1]
+        try:
+            data = self._fetch_details(paths[0], app_id)
+            path = paths[0]
+        except AdminRejected as first_error:
+            # Only a read may try the other management schema. Permission, login,
+            # network, identity and malformed-list failures always stop the operation.
+            path = paths[1]
+            log_event("IP 任务", f"应用管理 ID {app_id} · {first_error}，改用 {path} 只读核对")
+            try:
+                data = self._fetch_details(path, app_id)
+            except AdminRejected as other:
+                raise AdminRejected(f"{first_error}，{other}") from None
+        self._detail_paths[app_id] = path
+        return data
+
+    def _fetch_details(self, path, app_id):
+        params = {**AJAX, "app_id": app_id}
+        if path == "getOpenApiApp":
+            params["bind_mini_program"] = "false"
+        try:
+            reply = self._json("GET", "/apps/" + path, params)
+            envelope(reply)
+        except Cancelled:
+            raise
+        except GuardError as exc:
+            raise type(exc)(f"{path} · {exc}") from None
         data = reply.get("data")
-        if isinstance(data, dict) and isinstance(data.get("app", data), dict):
-            app = data.get("app", data)
-            actual = first(app, ID_KEYS, APP_ID)
+        if not isinstance(data, dict):
+            raise UnknownWhitelist("企微未返回应用详情")
+        for app in (data, data.get("app")):
+            if not isinstance(app, dict):
+                continue
+            actual, agent = application_ids(app)
             if actual and actual != app_id:
                 raise IdentityError("后台响应的应用与请求不匹配")
+            if agent and self._agents.get(app_id) and agent != self._agents[app_id]:
+                raise IdentityError("应用详情 AgentID 与列表不匹配")
             corp = first(app, CORP_KEYS)
             if self.corp and corp and self.corp != corp:
                 raise IdentityError("应用归属的企业与登录企业不匹配")
@@ -312,14 +392,17 @@ class WeCom:
                 data = self._details(app.app_id)
                 row = data.get("app", data) if isinstance(data, dict) else {}
                 if isinstance(row, dict):
-                    agent = first(row, AGENT_KEYS, APP_ID)
+                    _, agent = application_ids(row)
                     apps[index] = replace(app, agent_id=agent)
+                    self._agents[app.app_id] = agent
                     missing.discard(agent)
-            except (PermissionDenied, ProtocolError, NetworkError, IdentityError):
+            except (PermissionDenied, ProtocolError, NetworkError, IdentityError) as exc:
+                log_event("应用识别", f"管理 ID {app.app_id} · 读取 AgentID 失败 · {exc}", "warning")
                 continue
         return replace(identity, apps=tuple(apps))
 
     def read_ips(self, app_id):
+        self._checked_ids.discard(app_id)
         try:
             ips = extract_ips(self._details(app_id), app_id)
         except MissingWhitelist:

@@ -4,11 +4,12 @@ import { numeric, stamp, unique, type Api, type AppInfo, type Config, type Statu
 import Icon from './Icon.vue'
 import IpSources from './IpSources.vue'
 
-type FormConfig = Config & { _ip_defaults?: string[]; _ip_pending?: boolean }
+type FormConfig = Config & { _ip_defaults?: string[]; _ip_pending?: boolean; _wechat_sources?: string[] | null }
 const props = defineProps<{ api: Api; initial: FormConfig; status?: Status; current: Tab; busy: boolean }>()
 const emit = defineEmits(['save', 'action', 'select', 'switch'])
-const { _ip_defaults: defaults, _ip_pending: pending, ...initial } = props.initial
+const { _ip_defaults: defaults, _ip_pending: pending, _wechat_sources: channels, ...initial } = props.initial
 const model = ref<Config>(JSON.parse(JSON.stringify(initial)))
+const missingChannel = computed(() => channels && !!model.value.wechat_source && !channels.includes(model.value.wechat_source))
 const join = (value: unknown, separator = ', ') => Array.isArray(value) ? value.join(separator) : String(value || '')
 const admins = ref(join(model.value.admins))
 const ids = ref(join(model.value.agent_ids))
@@ -112,7 +113,7 @@ function save() {
         <div class="wg-checkgrid" v-if="status?.catalog?.length">
           <label v-for="app in status.catalog" :key="app.app_id" class="wg-choice">
             <input type="checkbox" :checked="isSelected(app)" @change="toggle(app)"/>
-            <span>{{ app.name }}<small>{{ app.agent_id ? 'AgentID ' + app.agent_id : '管理 ID ' + app.app_id }}</small></span>
+            <span>{{ app.name }}<small v-if="app.agent_id">AgentID {{ app.agent_id }}</small><small>管理 ID {{ app.app_id }}</small></span>
           </label>
         </div>
         <p v-else class="wg-note">首次使用可先留空，启用并登录后再获取应用列表。</p>
@@ -160,10 +161,20 @@ function save() {
       <section class="wg-panel">
         <h3>企业微信指令与回复</h3>
         <div class="wg-fields">
-          <label class="wg-field">企微消息来源<input v-model.trim="model.wechat_source" placeholder="MP 中的通知渠道名称"/></label>
+          <label class="wg-field">企微消息来源
+            <select v-if="channels?.length" v-model="model.wechat_source">
+              <option value="">暂不接收指令</option>
+              <option v-if="missingChannel" :value="model.wechat_source" disabled>{{ model.wechat_source }}（未匹配）</option>
+              <option v-for="name in channels" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <input v-else v-model.trim="model.wechat_source" placeholder="MP 中的通知渠道名称"/>
+          </label>
           <label class="wg-field">管理员 UserID<input v-model="admins" placeholder="以逗号分隔个人 UserID"/></label>
         </div>
-        <p class="wg-hint">来源填写 MP 中已启用的企微自建应用渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。发送 /wxhelp 查看帮助。</p>
+        <p v-if="channels?.length === 0" class="wg-note wg-warn">未找到可用的企微自建应用，请检查 MP 渠道是否启用、名称是否重复。</p>
+        <p v-else-if="missingChannel" class="wg-note wg-warn">原来源与 MP 渠道名称不匹配，请重新选择并保存。</p>
+        <p v-if="status?.wechat_issue" class="wg-hint">{{ status.wechat_issue }}</p>
+        <p class="wg-hint">来源选 MP 日志「收到来自 … 的微信消息」中的渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。</p>
         <p class="wg-hint">单管理员时，自动登录二维码也优先发到企微。多人时，自动扫码通知走个人 PushPlus。</p>
         <label class="wg-row wg-switch"><span>额外发送日常企微通知<small>发给已配置的管理员。关闭后仍会回复指令。</small></span><input type="checkbox" role="switch" v-model="model.wechat_notify"/></label>
       </section>

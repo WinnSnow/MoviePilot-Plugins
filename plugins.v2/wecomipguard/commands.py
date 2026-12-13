@@ -3,6 +3,7 @@
 import time
 from threading import Lock
 
+from .delivery import channel_names
 from .storage import log_event
 
 COMMANDS = {
@@ -40,6 +41,11 @@ class CommandGate:
         self.clock = clock
         self.lock = Lock()
         self.seen = {}
+        self.last_issue = ""
+
+    def _reject(self, cmd, reason):
+        self.last_issue = f"{cmd} {reason}"
+        log_event("企微指令", self.last_issue, "warning")
 
     def accept(self, data):
         if not isinstance(data, dict) or data.get("action") != "wecomipguard":
@@ -52,11 +58,19 @@ class CommandGate:
             return None
         source = self.config.wechat_source
         user = str(data.get("user") or "")
-        if not source or data.get("source") != source:
-            log_event("企微指令", f"{cmd} 来源不匹配，请核对 MP 通知渠道名称", "warning")
+        received = data.get("source")
+        received = received.strip() if isinstance(received, str) else ""
+        if not source or received != source:
+            if not received:
+                hint = "MP 未传入渠道名，请检查消息回调与宿主版本"
+            elif received in (channel_names() or []):
+                hint = f"请在插件通知设置中选择 MP 渠道「{received}」并保存"
+            else:
+                hint = "请核对 MP 已启用的企微自建应用渠道名称"
+            self._reject(cmd, f"来源不匹配，{hint}")
             return None
         if user not in self.config.admins:
-            log_event("企微指令", f"{cmd} 未匹配已配置的管理员 UserID", "warning")
+            self._reject(cmd, "未匹配已配置的管理员 UserID")
             return None
         if data.get("arg_str"):
             log_event("企微指令", f"{cmd} 仅接受无参数指令", "warning")
@@ -70,4 +84,5 @@ class CommandGate:
                 log_event("企微指令", f"{cmd} 已忽略重复回调")
                 return None
             self.seen[key] = now + (600 if msgid else 8)
+            self.last_issue = ""
         return COMMANDS[cmd][0], user

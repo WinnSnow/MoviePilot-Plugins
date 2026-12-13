@@ -210,6 +210,15 @@ class IPManager:
         if self.stopped():
             raise Cancelled()
 
+    @staticmethod
+    def _read(client, app_id, stage):
+        try:
+            return whitelist(client.read_ips(app_id))
+        except Cancelled:
+            raise
+        except GuardError as exc:
+            raise type(exc)(f"{stage} · {exc}") from None
+
     def pending(self, selected):
         apps = self.store.get("apps")
         return [item for item in selected if apps.get(item, {}).get("pending", True)]
@@ -261,7 +270,9 @@ class IPManager:
             raise IdentityError("应用管理 ID 已改变，请核对后重新选择应用")
         aliases = [a for a in apps.values() if a.get("app_id") == app.app_id and a.get("owned")]
         owned = aliases[0]["owned"] if len(aliases) == 1 else ""
-        before = whitelist(client.read_ips(app.app_id))
+        if app.agent_id and app.agent_id != app.app_id:
+            self.progress(f"应用 {item} · AgentID {app.agent_id}，管理 ID {app.app_id}")
+        before = self._read(client, app.app_id, "读取白名单失败，未提交")
         desired, claim = merge(before, owned, current)
         changed = desired != before
         self.store.app(
@@ -277,6 +288,16 @@ class IPManager:
             return changed
         if changed:
             self.progress(f"应用 {item} 缺少当前 IP，正在复核白名单")
+            self._check_stop()
+            latest = self._read(client, app.app_id, "提交前复核失败，未提交")
+            if set(latest) != set(before):
+                # Someone else may already have added the same exit since our first read.
+                latest_target, claim = merge(latest, owned, current)
+                if latest_target != latest:
+                    raise ProtocolError("白名单已被其他管理员修改，稍后将重新读取")
+                self.store.app(item, current=latest, preview=latest)
+                changed = False
+        if changed:
             # Persist before the first potentially destructive request. Never retry a POST blindly.
             self.store.app(
                 item,
@@ -287,14 +308,16 @@ class IPManager:
                 write_at=int(self.store.clock()),
             )
             self._check_stop()
-            if set(whitelist(client.read_ips(app.app_id))) != set(before):
-                raise ProtocolError("白名单已被其他管理员修改，稍后将重新读取")
-            self._check_stop()
             self.progress(f"应用 {item} 正在更新可信 IP")
-            client.save_ips(app.app_id, desired)
+            try:
+                client.save_ips(app.app_id, desired)
+            except Cancelled:
+                raise
+            except GuardError as exc:
+                raise type(exc)(f"提交白名单未确认 · saveIpConfig · {exc}") from None
             self._check_stop()
             self.progress(f"应用 {item} 已提交，正在回读确认")
-            readback = whitelist(client.read_ips(app.app_id))
+            readback = self._read(client, app.app_id, "已提交，回读失败")
             self.store.app(item, after=readback, current=readback)
             if set(readback) != set(desired):
                 raise ProtocolError("后台回读与预期不一致，保留待同步标记")

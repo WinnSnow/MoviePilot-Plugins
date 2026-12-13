@@ -16,15 +16,33 @@ class DeliveryError(GuardError):
         super().__init__(message)
 
 
-def channel_config(source):
-    # Read only the named, enabled application. Never select the first available channel.
+def _enabled_channels():
     from app.helper.service import ServiceConfigHelper
 
-    matches = [
-        row.config
-        for row in ServiceConfigHelper.get_notification_configs()
-        if row.name == source and row.enabled and row.type == "wechat"
-    ]
+    channels = {}
+    for row in ServiceConfigHelper.get_notification_configs():
+        if row.enabled and row.type == "wechat" and isinstance(row.name, str) and row.name.strip():
+            channels.setdefault(row.name.strip(), []).append(row.config)
+    return channels
+
+
+def channel_names():
+    """Expose names only. Duplicate and bot channels are not valid command destinations."""
+    try:
+        return [
+            name
+            for name, entries in _enabled_channels().items()
+            if len(entries) == 1
+            and isinstance(entries[0], dict)
+            and (entries[0].get("WECHAT_MODE") or "app") == "app"
+        ]
+    except Exception:
+        return None
+
+
+def channel_config(source):
+    # Never select the first available channel.
+    matches = _enabled_channels().get(source, [])
     if len(matches) != 1 or not isinstance(matches[0], dict):
         raise DeliveryError("请核对 MP 企微渠道名称及启用状态")
     return matches[0]
