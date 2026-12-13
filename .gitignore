@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+.ruff_cache/
+.venv/
+node_modules/
+frontend/.vite/
+*.log
+/release/
+.env
+.env.*
+session.key
+session.enc
+state.json
+.worker.lock

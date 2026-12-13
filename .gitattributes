@@ -1,0 +1,6 @@
+* text=auto
+*.py text eol=lf
+*.vue text eol=lf
+*.ts text eol=lf
+*.png binary
+plugins.v2/*/dist/** linguist-generated=true -whitespace

@@ -1,0 +1,211 @@
+import pytest
+import requests
+from wecomipguard.cookie_manager import ADMIN
+from wecomipguard.ip_manager import UnknownWhitelist
+from wecomipguard.models import (
+    Config,
+    IdentityError,
+    LoginExpired,
+    NetworkError,
+    PermissionDenied,
+    ProtocolError,
+)
+from wecomipguard.wecom import QR, WeCom, catalog, envelope, extract_ips, parse_json
+
+APP_ID = "5629500000000001"
+CORP = "wwcorp"
+APP = {
+    "app_id": "opaque",
+    "app_open_id": int(APP_ID),
+    "agentid": 1000001,
+    "corp_id": CORP,
+    "name": "MoviePilot",
+}
+DATA = {"testUser": False, "default_app": [], "custom_app": [], "openapi_app": [APP]}
+
+
+def reply(payload, status=200, **headers):
+    result = requests.Response()
+    result.status_code = status
+    result._content = payload.encode()
+    result.headers.update(headers)
+    return result
+
+
+def test_application_identity_and_agent_resolution():
+    identity = catalog({"data": DATA})
+    assert identity.corp_id == CORP
+    assert identity.resolve("1000001").app_id == APP_ID
+    assert identity.resolve(APP_ID).name == "MoviePilot"
+    with pytest.raises(IdentityError):
+        catalog({"data": {**DATA, "corp_id": "another"}})
+    with pytest.raises(ProtocolError):
+        identity.resolve("unmapped")
+
+
+def test_detail_fills_missing_agent(monkeypatch):
+    identity = catalog({"data": {**DATA, "openapi_app": [{**APP, "agentid": ""}]}})
+    client = WeCom(Config())
+    monkeypatch.setattr(client, "_details", lambda app_id: {"app": {**APP, "agentid": 1000001}})
+    mapped = client.map_agents(identity, ("1000001",))
+    assert mapped.resolve("1000001").app_id == APP_ID
+
+
+@pytest.mark.parametrize(
+    "obj,error",
+    [
+        ({"errCode": -3}, LoginExpired),
+        ({"data": {"errCode": 403}}, PermissionDenied),
+        ({"data": {"reject_subadmin_ids": ["rejected"]}}, PermissionDenied),
+        ({"errCode": 0, "result": {"ret": -3}}, LoginExpired),
+        ({"success": False}, ProtocolError),
+        ({"retCode": 1}, ProtocolError),
+        ({"data": {"base_resp": {"errcode": 99}}}, ProtocolError),
+    ],
+)
+def test_error_envelopes(obj, error):
+    with pytest.raises(error):
+        envelope(obj)
+
+
+def test_html_and_jsonp():
+    assert parse_json(reply('cb_123({"data":{"ok":true}});'))["data"]["ok"]
+    with pytest.raises(LoginExpired):
+        parse_json(reply('<div class="login_stage_title_text"></div>'))
+    for text in ("<html>unavailable</html>", "[1]", "callback(private)"):
+        with pytest.raises(ProtocolError):
+            parse_json(reply(text))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {},
+        {"app": {}},
+        {"app": {"white_ip_list": {}}},
+        {"app": {"white_ip_list": None}},
+        {"app": {"white_ip_list": {"ip": []}, "ipList": ["1.1.1.1"]}},
+    ],
+)
+def test_unknown_fields_fail_closed(data):
+    with pytest.raises(UnknownWhitelist):
+        extract_ips(data, APP_ID)
+
+
+def test_known_whitelist_field_and_mismatch():
+    for ips in ([], ["1.1.1.1", "8.8.8.8"]):
+        assert extract_ips({"app": {**APP, "white_ip_list": {"ip": ips}}}, APP_ID) == ips
+    with pytest.raises(IdentityError):
+        extract_ips({"app": APP}, "1234")
+
+
+def test_network_and_http_status(monkeypatch):
+    client = WeCom(Config())
+
+    def fail(*a, **kw):
+        raise requests.Timeout("secret URL")
+
+    monkeypatch.setattr(client.session, "request", fail)
+    with pytest.raises(NetworkError) as info:
+        client.check()
+    assert "secret" not in str(info.value)
+    for status, cls in [
+        (401, LoginExpired),
+        (403, PermissionDenied),
+        (429, NetworkError),
+        (500, NetworkError),
+        (404, ProtocolError),
+    ]:
+
+        def fail_http(*a, status=status, **kw):
+            return reply("private", status)
+
+        monkeypatch.setattr(client.session, "request", fail_http)
+        with pytest.raises(cls):
+            client.check()
+
+
+def test_no_foreign_redirect_with_session(monkeypatch):
+    client = WeCom(Config())
+    calls = []
+
+    def redirect(method, url, **kwargs):
+        assert kwargs["allow_redirects"] is False
+        calls.append(url)
+        return reply("", 302, Location="https://example.invalid/private")
+
+    monkeypatch.setattr(client.session, "request", redirect)
+    with pytest.raises(ProtocolError):
+        client._follow(ADMIN + "/loginpage_wx")
+    assert calls == [ADMIN + "/loginpage_wx"]
+
+
+def test_mixed_protocol_and_expiry_is_uncertain(monkeypatch):
+    client = WeCom(Config())
+    responses = iter([reply('{"errCode":-3}'), reply("<html>unknown</html>")])
+    monkeypatch.setattr(client.session, "request", lambda *a, **kw: next(responses))
+    with pytest.raises(ProtocolError):
+        client.check()
+
+
+@pytest.mark.parametrize(
+    "status,state",
+    [
+        ("QRCODE_SCAN_NEVER", "waiting"),
+        ("QRCODE_SCAN_ING", "scanned"),
+        ("QRCODE_SCAN_FAIL", "cancelled"),
+        ("QRCODE_SCAN_EXPIRED", "expired"),
+        ("QRCODE_SCAN_TIMEOUT", "expired"),
+    ],
+)
+def test_scan_states(monkeypatch, status, state):
+    client = WeCom(Config())
+    monkeypatch.setattr(client, "_json", lambda *a: {"data": {"status": status}})
+    assert client.poll(QR("key", "", b"")) == state
+
+
+def test_write_requires_read_and_acceptance(monkeypatch):
+    client = WeCom(Config(browser_check=False))
+    with pytest.raises(ProtocolError):
+        client.save_ips(APP_ID, ["8.8.8.8"])
+    client.corp = CORP
+    for msg in ({"data": {}}, {"data": {"ipList": []}}, {"errCode": 0, "data": {"ipList": ["1.1.1.1"]}}):
+        client._checked_ids.add(APP_ID)
+        monkeypatch.setattr(client, "_json", lambda *args, msg=msg, **kwargs: msg)
+        with pytest.raises(ProtocolError):
+            client.save_ips(APP_ID, ["8.8.8.8"])
+
+
+def test_browser_fallback_only_for_unknown_schema(monkeypatch):
+    from wecomipguard import browser
+
+    client = WeCom(Config())
+    inspected = []
+
+    def inspect(config, cookies, stopped, app_id):
+        inspected.append(app_id)
+        return ["9.9.9.9"]
+
+    monkeypatch.setattr(browser, "inspect_page", inspect)
+    monkeypatch.setattr(client, "_json", lambda *a, **kw: {"data": {"app": APP}})
+    assert client.read_ips(APP_ID) == ["9.9.9.9"]
+    monkeypatch.setattr(client, "_json", lambda *a, **kw: {"errCode": 403})
+    with pytest.raises(PermissionDenied):
+        client.read_ips(APP_ID)
+    assert inspected == [APP_ID]
+
+
+def test_malformed_whitelist_never_falls_back_to_implicit_empty(monkeypatch):
+    from wecomipguard import browser
+
+    client = WeCom(Config())
+    monkeypatch.setattr(browser, "inspect_page", lambda *args: pytest.fail("read was explicitly malformed"))
+    for bad in (None, ";;", "malformed", ["8.8.8.8", None]):
+
+        def malformed(*args, bad=bad, **kwargs):
+            return {"data": {"app": {**APP, "white_ip_list": {"ip": bad}}}}
+
+        monkeypatch.setattr(client, "_json", malformed)
+        with pytest.raises(UnknownWhitelist):
+            client.read_ips(APP_ID)

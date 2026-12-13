@@ -1,0 +1,244 @@
+"""Public IPv4 consensus and per-application, read-before-write reconciliation."""
+
+import ipaddress
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+import requests
+
+from .models import (
+    Cancelled,
+    GuardError,
+    Identity,
+    IdentityError,
+    LoginExpired,
+    NetworkError,
+    ProtocolError,
+    unique,
+)
+
+
+def public_ipv4(text: str) -> str:
+    try:
+        ip = ipaddress.IPv4Address(text.strip())
+        if ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified):
+            return str(ip)
+    except (AttributeError, ValueError):
+        pass
+    raise ProtocolError("查询结果不是有效的公网 IPv4")
+
+
+def parse_ip(text):
+    if not isinstance(text, str) or len(text) > 8192:
+        raise ProtocolError("公网 IP 查询结果过长")
+    text = text.strip()
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+            inner = data.get("data")
+            values = [
+                obj[k]
+                for obj in (data, inner)
+                if isinstance(obj, dict)
+                for k in ("ip", "address", "query", "origin")
+                if k in obj
+            ]
+            if isinstance(inner, str):
+                values.append(inner)
+            if len(values) != 1:
+                raise ValueError
+            return public_ipv4(values[0])
+        except (ValueError, AttributeError, RecursionError):
+            raise ProtocolError("公网 IP 查询结果格式异常") from None
+    if text.startswith(("当前 IP", "当前IP", "Current IP Address:", "ip=")):
+        matches = re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", text)
+        if len(matches) == 1:
+            return public_ipv4(matches[0])
+    return public_ipv4(text)
+
+
+def query(url, timeout):
+    with requests.Session() as session:
+        session.trust_env = False
+        with session.get(url, timeout=timeout, stream=True, allow_redirects=False) as response:
+            if response.status_code != 200:
+                raise NetworkError("公网 IP 查询源响应异常")
+            buf = bytearray()
+            for part in response.iter_content(2048):
+                buf.extend(part)
+                if len(buf) > 8192:
+                    raise ProtocolError("公网 IP 查询结果过长")
+            return bytes(buf).decode("utf-8", errors="replace")
+
+
+def detect(sources, timeout, fetch=query, stopped=lambda: False) -> str:
+    sources = unique(sources)
+    votes = Counter()
+    for url in sources:
+        if stopped():
+            raise Cancelled()
+        try:
+            ip = parse_ip(fetch(url, timeout))
+            votes[ip] += 1
+            if votes[ip] > len(sources) // 2:
+                return ip
+        except (OSError, requests.RequestException, NetworkError, ProtocolError):
+            continue
+    if len(votes) > 1:
+        raise ProtocolError("公网 IP 查询结果不一致，已暂停更新")
+    raise NetworkError("公网 IP 查询成功的来源不足，保留上次记录")
+
+
+class UnknownWhitelist(ProtocolError):
+    pass
+
+
+def whitelist(value) -> list[str]:
+    """An explicit empty list/string is distinct from a missing, null or unknown field."""
+    if isinstance(value, str):
+        raw = value.strip()
+        value = re.split(r"[;；,\r\n]+", raw) if raw else []
+        value = [v.strip() for v in value if v.strip()]
+        if raw and not value:
+            raise UnknownWhitelist("可信 IP 列表格式未知，未执行写入")
+    if not isinstance(value, (list, tuple)) or len(value) > 1000:
+        raise UnknownWhitelist("可信 IP 列表格式未知，未执行写入")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise UnknownWhitelist("可信 IP 列表含未知记录，未执行写入")
+        item = item.strip()
+        try:
+            if "-" in item:
+                start, end = item.split("-", 1)
+                if ipaddress.IPv4Address(start) > ipaddress.IPv4Address(end):
+                    raise ValueError
+            else:
+                ipaddress.IPv4Network(item, strict=False)
+        except ValueError:
+            raise UnknownWhitelist("可信 IP 列表含未识别的地址，未执行写入") from None
+        result.append(item)
+    return list(unique(result))
+
+
+def merge(before, owned: str, current: str) -> tuple[list[str], str]:
+    current = public_ipv4(current)
+    previous = whitelist(before)
+    desired = [ip for ip in previous if ip != owned or ip == current]
+    if current in desired:
+        return desired, current if owned == current else ""
+    return [*desired, current], current
+
+
+@dataclass
+class Outcome:
+    ok: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    expired: bool = False
+    network: bool = False
+
+    @property
+    def total(self):
+        return len(self.ok) + len(self.failed)
+
+
+class IPManager:
+    def __init__(self, store, stopped=lambda: False):
+        self.store = store
+        self.stopped = stopped
+
+    def _check_stop(self):
+        if self.stopped():
+            raise Cancelled()
+
+    def pending(self, selected):
+        apps = self.store.get("apps")
+        return [item for item in selected if apps.get(item, {}).get("pending", True)]
+
+    def mark_pending(self, selected):
+        apps = self.store.get("apps")
+        for item in selected:
+            apps.setdefault(item, {})["pending"] = True
+        self.store.set(apps=apps)
+
+    def reconcile(self, client, identity: Identity, selected, current: str, preview=False) -> Outcome:
+        current = public_ipv4(current)
+        if not identity.corp_id or identity.corp_id != self.store.get("corp_id"):
+            raise IdentityError("企业身份与本地绑定不一致")
+        outcome = Outcome()
+        seen = set()
+        for item in selected:
+            self._check_stop()
+            try:
+                if outcome.expired:
+                    raise LoginExpired("登录失效，待恢复后同步")
+                app = identity.resolve(item)
+                if app.app_id in seen:
+                    raise ProtocolError("同一应用配置了多个 ID，请保留一个")
+                seen.add(app.app_id)
+                changed = self._one(client, item, app, current, preview)
+                outcome.ok.append(item)
+                if changed:
+                    outcome.changed.append(item)
+            except Cancelled:
+                raise
+            except GuardError as exc:
+                outcome.expired |= isinstance(exc, LoginExpired)
+                outcome.network |= isinstance(exc, NetworkError)
+                outcome.failed.append(item)
+                reason = f"{exc.kind} · {exc}"
+                if preview:
+                    self.store.app(item, preview_error=reason, preview=None)
+                else:
+                    self.store.app(item, pending=True, error=reason)
+        return outcome
+
+    def _one(self, client, item, app, current, preview):
+        # Ownership is tied to the administrative ID, even when configuration uses AgentID.
+        apps = self.store.get("apps")
+        rec = apps.get(item, {})
+        if rec.get("app_id") and rec["app_id"] != app.app_id:
+            raise IdentityError("应用管理 ID 已改变，请核对后重新选择应用")
+        aliases = [a for a in apps.values() if a.get("app_id") == app.app_id and a.get("owned")]
+        owned = aliases[0]["owned"] if len(aliases) == 1 else ""
+        before = whitelist(client.read_ips(app.app_id))
+        desired, claim = merge(before, owned, current)
+        changed = desired != before
+        self.store.app(
+            item,
+            app_id=app.app_id,
+            name=app.name,
+            current=before,
+            preview=desired,
+            preview_error="",
+            target=current,
+        )
+        if preview:
+            return changed
+        if changed:
+            # Persist before the first potentially destructive request. Never retry a POST blindly.
+            self.store.app(
+                item,
+                pending=True,
+                before=before,
+                after=None,
+                attempted=desired,
+                write_at=int(self.store.clock()),
+            )
+            self._check_stop()
+            if set(whitelist(client.read_ips(app.app_id))) != set(before):
+                raise ProtocolError("白名单已被其他管理员修改，稍后将重新读取")
+            self._check_stop()
+            client.save_ips(app.app_id, desired)
+            self._check_stop()
+            readback = whitelist(client.read_ips(app.app_id))
+            self.store.app(item, after=readback, current=readback)
+            if set(readback) != set(desired):
+                raise ProtocolError("后台回读与预期不一致，保留待同步标记")
+        self.store.verified(
+            item, owned=claim, pending=False, error="", synced=current, verified_at=int(self.store.clock())
+        )
+        return changed
