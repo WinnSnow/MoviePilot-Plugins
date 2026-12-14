@@ -1,11 +1,11 @@
 """Orchestrate login, periodic checks and manual work on one scheduler."""
 
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from functools import partial
 from threading import Lock
 
-from .commands import COMMAND_NAMES, HELP, CommandGate
+from .commands import COMMAND_NAMES, HELP, Command, CommandGate
 from .ip_manager import IPManager, detect
 from .login import LOGIN_PAGE, Login
 from .models import (
@@ -19,10 +19,12 @@ from .models import (
     LoginState,
     NetworkError,
     ProtocolError,
+    TaskReport,
     mask,
 )
 from .scheduler import Scheduler
 from .storage import log_event
+from .verification import WXCODE_USAGE, InvalidVerification
 
 ACTIONS = {
     "check",
@@ -56,12 +58,6 @@ RETRYABLE = IP_TASKS | {"check", "sync", "login", "periodic_cloud"}
 
 class AppNetworkError(NetworkError):
     """An application failure already reported in the per-application summary."""
-
-
-@dataclass(frozen=True)
-class IPReport:
-    text: str
-    level: str = "info"
 
 
 def task_key(name, app_id=""):
@@ -101,7 +97,7 @@ class Guard:
         self.login = Login(
             config, store, cloud, notify, self.scheduler, self._resume, clock=clock, **login_options
         )
-        self.gate = CommandGate(config, monotonic)
+        self.gate = CommandGate(config, monotonic, verification_nonce=self.login.command_nonce)
         self.last_action = {}
         self.serial = 0
         self.lock = Lock()
@@ -203,27 +199,28 @@ class Guard:
 
     def command(self, data):
         accepted = self.gate.accept(data)
-        if accepted:
-            name, user = accepted
-            log_event("企微指令", f"收到 {COMMAND_NAMES[name]}，来源和管理员已核对")
-            return self.submit(name, user=user)
-        return False
+        if not accepted:
+            return False
+        log_event("企微指令", f"收到 {COMMAND_NAMES[accepted.name]}，来源和管理员已核对")
+        return self._enqueue(accepted)
 
     def submit(self, name, *, user="", app_id="", nonce="", code=""):
+        return self._enqueue(Command(name, user, code=code, nonce=nonce), app_id)
+
+    def _enqueue(self, command, app_id=""):
+        name, user = command.name, command.user
         if not self.config.enabled or self.scheduler.stopping.is_set():
             raise ConfigError("插件未启用")
         if name not in ACTIONS:
             raise ConfigError("未知操作")
         if name == "retry" and app_id not in self.config.agent_ids:
             raise ConfigError("请选择已配置的应用")
-        if name == "verify" and not self.login.public().get("verification"):
+        if name == "verify" and not user and not self.login.public().get("verification"):
             raise ConfigError("当前没有待验证的登录")
         with self.lock:
             self.serial += 1
             serial = self.serial
-        callback = partial(
-            self._execute, name, user=user, app_id=app_id, nonce=nonce, code=code, serial=serial
-        )
+        callback = partial(self._execute, command, app_id=app_id, serial=serial)
         # The command gate handles replay. Distinct users must each receive their own answer.
         key = f"command_{serial}" if user else "manual_" + name
         if not self.scheduler.schedule(key, callback):
@@ -249,18 +246,20 @@ class Guard:
                 replace=True,
             )
 
-    def _execute(self, name, *, attempt=0, **kwargs):
+    def _execute(self, task: str | Command, *, attempt=0, **kwargs):
         if self.scheduler.stopping.is_set():
             return
+        command = Command(task, "") if isinstance(task, str) else task
+        name = command.name
         self.checked_agents.clear()
         title = IP_TITLES.get(name)
         if title:
             if attempt:
                 title += f"（第 {attempt} 次重试）"
             self._progress(f"{title}，正在查询公网 IPv4")
-        self.notify.requester = kwargs.get("user", "")
+        self.notify.requester = command.user
         try:
-            self._perform(name, title, attempt, **kwargs)
+            self._perform(command, title, attempt, **kwargs)
         finally:
             self.notify.requester = ""
             if title:
@@ -270,20 +269,19 @@ class Guard:
         self.ip_progress = message
         log_event("IP 任务", message)
 
-    def _perform(
-        self, name, title, attempt, *, startup=False, app_id="", nonce="", code="", user="", serial=0
-    ):
+    def _perform(self, command, title, attempt, *, startup=False, app_id="", serial=0):
+        name, user = command.name, command.user
         group = task_key(name, app_id)
         prior_qr = self.login.qr
         success = True
         level = "info"
         try:
-            text = self._dispatch(name, startup, app_id, nonce, code)
-            if isinstance(text, IPReport):
+            if command.problem:
+                raise InvalidVerification(command.problem)
+            text = self._dispatch(command, startup, app_id)
+            if isinstance(text, TaskReport):
                 text, level = text.text, text.level
                 success = level == "info"
-            elif name == "verify":
-                success = self.login.valid and not self.login.active
             self.store.recovered("task:" + group)
             self.scheduler.cancel("retry_" + group)
         except Cancelled:
@@ -334,7 +332,10 @@ class Guard:
             return
 
         guidance = ""
-        if error.code == 60020:
+        if error.code == 60020 and name == "verify" and level != "info":
+            # A rejected code must never start a new login or schedule an IP write.
+            guidance = "请核对当前登录状态。"
+        elif error.code == 60020:
             if not self.login.valid:
                 guidance = self._login_guidance(name)
                 if (
@@ -370,7 +371,7 @@ class Guard:
         if self.login.state == LoginState.WAIT_CONFIRM:
             return "已扫码，请在手机上确认登录。"
         if self.login.state == LoginState.WAIT_VERIFY:
-            return "请在 MP 登录管理页完成短信验证。"
+            return "正在等待短信验证。" + WXCODE_USAGE
         if self.login.state == LoginState.VERIFYING:
             return "已提交验证，正在确认登录。"
         if name == "cancel" or self.store.get("paused"):
@@ -410,13 +411,20 @@ class Guard:
             else:
                 self.store.record("企微回复", "企微应用已接受恢复确认消息")
 
-    def _dispatch(self, name, startup, app_id, nonce, code):
+    def _dispatch(self, command, startup, app_id):
+        name = command.name
         if name == "help":
             return HELP
         if name == "status":
             return self._brief()
         if name == "code":
-            return f"{LABELS[self.login.state]}。{LOGIN_PAGE}。验证码只在管理页提交。"
+            state = LABELS[self.login.state]
+            if self.login.state == LoginState.WAIT_VERIFY and self.login.verification:
+                if self.login.scan_user and command.user != self.login.scan_user:
+                    return f"{state}。请由本轮登录的发起人提交验证码。"
+                remaining = self.login.verification.public()["remaining"]
+                return f"{state}，还可尝试 {remaining} 次。\n{WXCODE_USAGE}\n也可{LOGIN_PAGE}。"
+            return f"{state}。等待短信验证时，{WXCODE_USAGE}\n也可{LOGIN_PAGE}。"
         if name == "test":
             return self.notify.test()
         if name in ("login", "qr"):
@@ -429,7 +437,7 @@ class Guard:
             self.scheduler.cancel("resume")
             return self.login.logout()
         if name == "verify":
-            return self.login.verify(nonce, code)
+            return self.login.verify(command.nonce, command.code)
         if name == "check":
             return self.login.check(startup)
         if name in ("sync", "test_cloud", "periodic_cloud"):
@@ -483,18 +491,18 @@ class Guard:
         address = f"公网 IP {mask(current)}"
         selected = self.config.agent_ids
         if not selected:
-            return IPReport(f"{address} · 尚未选择应用，请先在插件配置中选择应用", "warning")
+            return TaskReport(f"{address} · 尚未选择应用，请先在插件配置中选择应用", "warning")
         if single:
             selected = (single,)
         elif not (changed or force):
             selected = self.ip.pending(selected)
         if not selected:
-            return IPReport(f"{address} · 出口未变，无待同步应用，本轮未写入")
+            return TaskReport(f"{address} · 出口未变，无待同步应用，本轮未写入")
         if not self.login.valid or self.login.active:
             if not preview:
                 self.ip.mark_pending(selected)
             reason = "请先完成企业微信登录" if preview else "等待登录，已记录待同步应用"
-            return IPReport(f"{address} · {reason}", "warning")
+            return TaskReport(f"{address} · {reason}", "warning")
         try:
             self._progress(f"{address} · 正在核对企业身份和 {len(selected)} 个应用")
             identity = self._identity()
@@ -505,7 +513,7 @@ class Guard:
             if not preview:
                 self.ip.mark_pending(selected)
             self.login.check()
-            return IPReport(f"{address} · 企微登录已失效，已触发恢复检查", "warning")
+            return TaskReport(f"{address} · 企微登录已失效，已触发恢复检查", "warning")
         except GuardError:
             if not preview:
                 self.ip.mark_pending(selected)
@@ -533,7 +541,7 @@ class Guard:
         else:
             summary = f"{counts} 成功 · 已更新 {len(result.changed)} 个，无需更新 {same} 个，失败 {len(result.failed)} 个"
         headline = f"{address} · {summary}"
-        report = IPReport("\n".join([headline, *items]), "error" if result.failed else "info")
+        report = TaskReport("\n".join([headline, *items]), "error" if result.failed else "info")
         if preview:
             return report
         self.store.status("integrity", summary)

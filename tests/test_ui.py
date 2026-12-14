@@ -139,6 +139,7 @@ def test_federated_components(rig, ui):
     rig.drain(g, 2)
     page.get_by_label("刷新状态").click()
     page.get_by_label("短信验证码").wait_for()
+    page.get_by_text("也可在原企微应用发送", exact=False).wait_for()
     assert 285 < int(page.locator(".wg-badge.wait").inner_text().split()[1]) <= 300
     screenshot(page, "verification")
     page.get_by_label("短信验证码").fill("012345")

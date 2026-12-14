@@ -214,6 +214,7 @@ class Notifications:
         if self.requester and event in (
             "expired",
             "reminder",
+            "login",
             "ip_change",
             "unchanged",
             "keepalive",

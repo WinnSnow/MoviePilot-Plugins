@@ -1,4 +1,4 @@
-"""短时、一次性校验票据。验证码只随当前 POST 任务进入内存。"""
+"""管理页与企微指令共用的短时、一次性校验票据。"""
 
 import re
 import secrets
@@ -6,6 +6,12 @@ import time
 from dataclasses import dataclass, field
 
 from .models import GuardError
+
+WXCODE_USAGE = "在企微自建应用中发送「/wxcode 6位验证码」，指令和数字之间留一个空格。"
+
+
+def valid_code(code):
+    return isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code) is not None
 
 
 class InvalidVerification(GuardError):
@@ -27,8 +33,8 @@ class Verification:
             or not nonce.isascii()
             or not secrets.compare_digest(self.nonce, nonce)
         ):
-            raise InvalidVerification("验证页已更新，请刷新后再试")
-        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+            raise InvalidVerification("验证请求已更新，请刷新状态后再试")
+        if not valid_code(code):
             raise InvalidVerification("请输入 6 位数字验证码")
         self.attempts += 1
         self.nonce = secrets.token_urlsafe(24)

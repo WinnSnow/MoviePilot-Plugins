@@ -507,7 +507,7 @@ def test_application_status_qr_refresh_and_mp_event_contract(application_plugin,
     caplog.set_level("INFO", logger="wecomipguard")
     host.send("/wxstatus", source=None)
     host.send("/wxstatus", user="stranger")
-    host.send("/wxcode", arg_str="999999")
+    host.send("/wxcode", arg_str="999999", user="stranger")
     assert not env.calls and "来源不匹配" in caplog.text and "管理员 UserID" in caplog.text
     host.send("/wxstatus")
     host.send("/wxstatus")
@@ -547,6 +547,35 @@ def test_application_status_qr_refresh_and_mp_event_contract(application_plugin,
         "https://",
     ):
         assert hidden not in logs
+
+
+def test_application_wxcode_submits_to_same_scan_and_resumes_sync(
+    application_plugin, local_peers, rig, caplog
+):
+    host, env = application_plugin, local_peers
+    caplog.set_level("INFO", logger="wecomipguard")
+    host.send("/wxlogin")
+    env.qr_stage = "QRCODE_SCAN_SUCC"
+    rig.drain(host.guard, 2)
+    assert "/wxcode" in env.application[-1]["text"]["content"]
+    nonce = host.guard.login.verification.nonce
+    host.send("/wxcode")
+    assert "等待短信验证" in env.application[-1]["text"]["content"]
+    host.send("/wxcode", arg_str="012345", message_id="verification")
+    host.send("/wxcode", arg_str="012345", message_id="verification")
+    assert host.guard.login.valid and env.signed_in and len(env.writes) == 1
+    assert sum(path == "/mobile_confirm/confirm_captcha" for _, _, path in env.calls) == 1
+    assert "验证成功" in env.application[-1]["text"]["content"]
+    assert not host.guard.status()["pending"]
+    for hidden in ("012345", nonce, "transaction"):
+        assert hidden not in (
+            caplog.text
+            + str(env.application)
+            + str(env.push)
+            + str(host.plugin.inbox)
+            + str(host.guard.status())
+            + host.guard.store.path.read_text()
+        )
 
 
 @pytest.mark.parametrize(

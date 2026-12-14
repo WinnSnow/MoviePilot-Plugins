@@ -16,8 +16,9 @@ from .models import (
     LoginState,
     NetworkError,
     ProtocolError,
+    TaskReport,
 )
-from .verification import InvalidVerification, Verification
+from .verification import WXCODE_USAGE, InvalidVerification, Verification
 from .wecom import VerifyRejected, WeCom
 
 LOGIN_PAGE = "打开 MoviePilot → 插件 → 企微可信IP守护 → 登录管理"
@@ -91,6 +92,17 @@ class Login:
             if self.state == LoginState.WAIT_VERIFY and self.verification:
                 data["verification"] = self.verification.public()
             return data
+
+    def command_nonce(self, user):
+        """Bind the received command to this attempt before the worker can switch logins."""
+        with self.lock:
+            if self.state != LoginState.WAIT_VERIFY or not self.verification:
+                raise InvalidVerification(f"当前没有待验证的登录（{LABELS[self.state]}）。")
+            if self.verification.expired(self.clock()):
+                raise InvalidVerification("短信验证已结束，请发送 /wxlogin 重新扫码。")
+            if self.scan_user and user != self.scan_user:
+                raise InvalidVerification("请由本轮登录的发起人提交验证码。")
+            return self.verification.nonce
 
     def _check_identity(self, identity):
         if not identity.corp_id or any(
@@ -391,10 +403,13 @@ class Login:
                     self.deadline = self.clock() + 300
                     self.verification = Verification(self.deadline)
                     self._state(LoginState.WAIT_VERIFY)
+                instructions = LOGIN_PAGE + "，输入手机收到的 6 位验证码。"
+                if self.config.wechat_source and self.config.admins:
+                    instructions = WXCODE_USAGE + "\n也可" + instructions
                 self.notify.notify(
                     "verify",
                     "企业微信需要短信验证",
-                    LOGIN_PAGE + "，请在验证页输入短信验证码。",
+                    "请在 5 分钟内完成短信验证。\n" + instructions,
                     recipient=self.scan_user,
                 )
             elif status == "cancelled":
@@ -436,19 +451,20 @@ class Login:
             self.candidate.verify(code)
             self.confirmed = True
             self._complete()
-            return "验证成功"
+            return TaskReport("验证成功，企业微信登录已恢复。")
         except Cancelled:
             raise
         except (VerifyRejected, NetworkError, ProtocolError) as exc:
             if self.confirmed:
                 self._poll_later()
-                return "正在复核登录状态"
+                return TaskReport("正在复核登录状态", "warning")
             if not self.verification.expired(self.clock()):
                 self._state(LoginState.WAIT_VERIFY, str(exc))
-                return str(exc)
-            return self._finish(LoginState.FAILED, "验证已结束，请重新扫码")
+                remaining = self.verification.limit - self.verification.attempts
+                return TaskReport(f"{exc}，还可尝试 {remaining} 次", "warning")
+            return TaskReport(self._finish(LoginState.FAILED, "验证已结束，请重新扫码"), "warning")
         except GuardError as exc:
-            return self._finish(LoginState.FAILED, str(exc))
+            return TaskReport(self._finish(LoginState.FAILED, str(exc)), "error")
 
     def cancel(self):
         if not self.active:

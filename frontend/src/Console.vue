@@ -274,6 +274,7 @@ onBeforeUnmount(() => {
             <form v-else-if="login.verification && remaining" class="wg-center wg-verify" @submit.prevent="act('verify')">
               <h3>短信验证</h3>
               <small>请在此输入手机收到的 6 位验证码，还可尝试 {{ login.verification.remaining }} 次。</small>
+              <small v-if="status.wechat_configured">也可在原企微应用发送「/wxcode 6位验证码」。</small>
               <input v-model="verifying" aria-label="短信验证码" inputmode="numeric" autocomplete="one-time-code"
                      pattern="[0-9]{6}" maxlength="6" required placeholder="000000" />
               <button type="submit" class="wg-primary" :disabled="isDisabled || !/^[0-9]{6}$/.test(verifying)">确认验证</button>

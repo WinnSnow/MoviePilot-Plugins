@@ -176,6 +176,7 @@ function save() {
         <p v-if="status?.wechat_issue" class="wg-hint">{{ status.wechat_issue }}</p>
         <p class="wg-hint">来源选 MP 日志「收到来自 … 的微信消息」中的渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。</p>
         <p class="wg-hint">单管理员时，自动登录二维码也优先发到企微。多人时，自动扫码通知走个人 PushPlus。</p>
+        <p class="wg-hint">扫码后若需要短信验证，在原应用发送「/wxcode 6位验证码」即可提交。企微会话和 MP 收信日志可能保留原文。</p>
         <label class="wg-row wg-switch"><span>额外发送日常企微通知<small>发给已配置的管理员。关闭后仍会回复指令。</small></span><input type="checkbox" role="switch" v-model="model.wechat_notify"/></label>
       </section>
       <section class="wg-panel">

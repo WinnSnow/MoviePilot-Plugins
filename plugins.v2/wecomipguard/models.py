@@ -84,6 +84,12 @@ LIMITS = {
 }
 
 
+@dataclass(frozen=True)
+class TaskReport:
+    text: str
+    level: str = "info"
+
+
 class GuardError(Exception):
     """Only raise with a fixed, user-facing message. Never include upstream content."""
 

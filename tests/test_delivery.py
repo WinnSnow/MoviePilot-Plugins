@@ -20,7 +20,7 @@ unavailable.agent_id = "1000001"
     [
         ("/wxlogin", "已生成登录二维码", True),
         ("/wxqr", "登录管理", True),
-        ("/wxcode", "验证码只在管理页提交", False),
+        ("/wxcode", "/wxcode 6位验证码", False),
         ("/wxstatus", "待同步 2 个", False),
         ("/wxip", "已记录待同步", False),
         ("/wxsync", "未找到企微管理后台 Cookie", False),
@@ -85,6 +85,23 @@ def test_no_stale_qr_after_scan(rig, stage, expect):
     (msg,) = rig.logs.push
     assert expect in msg[1] and "请扫码登录" not in msg[1] and not msg[2]
     assert rig.peer.qrs == 1
+
+
+def test_failed_wxcode_fallback_does_not_start_new_scan_or_leak_code(rig, caplog):
+    g = rig.build()
+    g.notify.wechat = unavailable
+    assert g.command(event("/wxcode", arg_str="418275"))
+    rig.drain(g)
+    assert not g.login.active and not rig.peer.qrs and not rig.peer.ip_checks
+    assert "没有待验证" in rig.logs.push[-1][1]
+    g.login.start()
+    rig.peer.polls = ["verify"]
+    rig.drain(g, 2)
+    assert g.command(event("/wxcode", arg_str="418275"))
+    rig.drain(g)
+    assert rig.peer.qrs == 1 and not rig.peer.ip_checks
+    assert "还可尝试 2 次" in rig.logs.push[-1][1] and not rig.logs.push[-1][2]
+    assert "418275" not in str(rig.logs) + caplog.text + rig.store.path.read_text() + str(g.status())
 
 
 @pytest.mark.parametrize("mode", ["off", "logout", "cancel", "exhausted"])

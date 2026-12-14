@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
 
-const version = "1.0.4";
+const version = "1.0.5";
 
 const {defineComponent:_defineComponent$4} = await importShared('vue');
 
@@ -829,6 +829,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             __props.status?.wechat_issue ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_49$1, _toDisplayString$1(__props.status.wechat_issue), 1)) : _createCommentVNode$1("", true),
             _cache[66] || (_cache[66] = _createElementVNode$1("p", { class: "wg-hint" }, "来源选 MP 日志「收到来自 … 的微信消息」中的渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。", -1)),
             _cache[67] || (_cache[67] = _createElementVNode$1("p", { class: "wg-hint" }, "单管理员时，自动登录二维码也优先发到企微。多人时，自动扫码通知走个人 PushPlus。", -1)),
+            _cache[68] || (_cache[68] = _createElementVNode$1("p", { class: "wg-hint" }, "扫码后若需要短信验证，在原应用发送「/wxcode 6位验证码」即可提交。企微会话和 MP 收信日志可能保留原文。", -1)),
             _createElementVNode$1("label", _hoisted_50$1, [
               _cache[64] || (_cache[64] = _createElementVNode$1("span", null, [
                 _createTextVNode$1("额外发送日常企微通知"),
@@ -844,7 +845,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             ])
           ]),
           _createElementVNode$1("section", _hoisted_51$1, [
-            _cache[68] || (_cache[68] = _createElementVNode$1("h3", null, "通知事件", -1)),
+            _cache[69] || (_cache[69] = _createElementVNode$1("h3", null, "通知事件", -1)),
             _createElementVNode$1("div", _hoisted_52$1, [
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(__props.status?.events, (label, key) => {
                 return _openBlock$1(), _createElementBlock$1("label", {
@@ -866,7 +867,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
         ], 64)) : _createCommentVNode$1("", true),
         __props.current === "运行记录" ? (_openBlock$1(), _createElementBlock$1("section", _hoisted_54$1, [
           _createElementVNode$1("label", _hoisted_55$1, [
-            _cache[69] || (_cache[69] = _createTextVNode$1("运行记录保留条数", -1)),
+            _cache[70] || (_cache[70] = _createTextVNode$1("运行记录保留条数", -1)),
             _withDirectives$1(_createElementVNode$1("input", {
               "onUpdate:modelValue": _cache[31] || (_cache[31] = ($event) => model.value.history_limit = $event),
               type: "number",
@@ -882,13 +883,13 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             ])
           ]),
           _createElementVNode$1("div", _hoisted_56$1, [
-            _cache[71] || (_cache[71] = _createElementVNode$1("h3", null, "最近记录", -1)),
+            _cache[72] || (_cache[72] = _createElementVNode$1("h3", null, "最近记录", -1)),
             _createElementVNode$1("button", {
               class: "wg-link",
               type: "button",
               onClick: _cache[32] || (_cache[32] = ($event) => emit("switch"))
             }, [
-              _cache[70] || (_cache[70] = _createTextVNode$1("进入详情 ", -1)),
+              _cache[71] || (_cache[71] = _createTextVNode$1("进入详情 ", -1)),
               _createVNode$1(_sfc_main$4, { name: "arrow" })
             ])
           ]),
@@ -913,7 +914,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
             timeout: model.value.timeout
           }, null, 8, ["modelValue", "api", "defaults", "pending", "timeout"]),
           _createElementVNode$1("section", _hoisted_58$1, [
-            _cache[73] || (_cache[73] = _createElementVNode$1("h3", null, "任务周期和重试", -1)),
+            _cache[74] || (_cache[74] = _createElementVNode$1("h3", null, "任务周期和重试", -1)),
             _createElementVNode$1("div", _hoisted_59$1, [
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(_unref$1(numeric), ([key, name, unit, low, high]) => {
                 return _openBlock$1(), _createElementBlock$1("label", {
@@ -939,7 +940,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
                 ]);
               }), 128)),
               _createElementVNode$1("label", _hoisted_61$1, [
-                _cache[72] || (_cache[72] = _createTextVNode$1("重试间隔（秒）", -1)),
+                _cache[73] || (_cache[73] = _createTextVNode$1("重试间隔（秒）", -1)),
                 _withDirectives$1(_createElementVNode$1("input", {
                   "onUpdate:modelValue": _cache[34] || (_cache[34] = ($event) => delays.value = $event),
                   placeholder: "30, 60, 120"
@@ -951,10 +952,10 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           ])
         ], 64)) : _createCommentVNode$1("", true),
         _createElementVNode$1("footer", _hoisted_62$1, [
-          _cache[75] || (_cache[75] = _createElementVNode$1("span", null, "更改将在保存后生效", -1)),
+          _cache[76] || (_cache[76] = _createElementVNode$1("span", null, "更改将在保存后生效", -1)),
           _createElementVNode$1("button", _hoisted_63$1, [
             _createVNode$1(_sfc_main$4, { name: "check" }),
-            _cache[74] || (_cache[74] = _createTextVNode$1("保存配置", -1))
+            _cache[75] || (_cache[75] = _createTextVNode$1("保存配置", -1))
           ])
         ])
       ], 32);
@@ -1038,69 +1039,70 @@ const _hoisted_35 = {
   class: "wg-center"
 };
 const _hoisted_36 = ["src"];
-const _hoisted_37 = ["disabled"];
-const _hoisted_38 = {
+const _hoisted_37 = { key: 0 };
+const _hoisted_38 = ["disabled"];
+const _hoisted_39 = {
   key: 2,
   class: "wg-center"
 };
-const _hoisted_39 = {
+const _hoisted_40 = {
   key: 3,
   class: "wg-note wg-warn"
 };
-const _hoisted_40 = { class: "wg-buttons" };
-const _hoisted_41 = ["disabled"];
+const _hoisted_41 = { class: "wg-buttons" };
 const _hoisted_42 = ["disabled"];
 const _hoisted_43 = ["disabled"];
 const _hoisted_44 = ["disabled"];
 const _hoisted_45 = ["disabled"];
-const _hoisted_46 = { class: "wg-row wg-heading" };
-const _hoisted_47 = { class: "wg-buttons" };
-const _hoisted_48 = ["disabled"];
+const _hoisted_46 = ["disabled"];
+const _hoisted_47 = { class: "wg-row wg-heading" };
+const _hoisted_48 = { class: "wg-buttons" };
 const _hoisted_49 = ["disabled"];
 const _hoisted_50 = ["disabled"];
-const _hoisted_51 = {
+const _hoisted_51 = ["disabled"];
+const _hoisted_52 = {
   key: 0,
   role: "alert",
   class: "wg-note wg-warn"
 };
-const _hoisted_52 = {
+const _hoisted_53 = {
   key: 1,
   class: "wg-empty"
 };
-const _hoisted_53 = { key: 0 };
-const _hoisted_54 = {
+const _hoisted_54 = { key: 0 };
+const _hoisted_55 = {
   key: 0,
   class: "wg-note wg-warn"
 };
-const _hoisted_55 = { class: "wg-mapping" };
-const _hoisted_56 = ["disabled", "onClick"];
-const _hoisted_57 = { class: "wg-row wg-heading" };
-const _hoisted_58 = {
+const _hoisted_56 = { class: "wg-mapping" };
+const _hoisted_57 = ["disabled", "onClick"];
+const _hoisted_58 = { class: "wg-row wg-heading" };
+const _hoisted_59 = {
   key: 0,
   class: "wg-empty"
 };
-const _hoisted_59 = { class: "wg-line" };
-const _hoisted_60 = {
+const _hoisted_60 = { class: "wg-line" };
+const _hoisted_61 = {
   key: 5,
   class: "wg-panel"
 };
-const _hoisted_61 = { class: "wg-row" };
-const _hoisted_62 = { class: "wg-buttons" };
-const _hoisted_63 = ["disabled"];
+const _hoisted_62 = { class: "wg-row" };
+const _hoisted_63 = { class: "wg-buttons" };
 const _hoisted_64 = ["disabled"];
-const _hoisted_65 = { class: "wg-row" };
-const _hoisted_66 = {
+const _hoisted_65 = ["disabled"];
+const _hoisted_66 = { class: "wg-row" };
+const _hoisted_67 = {
   key: 0,
   class: "wg-note wg-warn"
 };
-const _hoisted_67 = {
+const _hoisted_68 = {
   key: 1,
   class: "wg-log"
 };
-const _hoisted_68 = { class: "wg-line" };
-const _hoisted_69 = { class: "wg-row" };
-const _hoisted_70 = ["disabled"];
-const _hoisted_71 = {
+const _hoisted_69 = { class: "wg-line" };
+const _hoisted_70 = { class: "wg-row" };
+const _hoisted_71 = ["disabled"];
+const _hoisted_72 = {
   key: 2,
   class: "wg-hint"
 };
@@ -1539,6 +1541,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                 }, [
                   _cache[46] || (_cache[46] = _createElementVNode("h3", null, "短信验证", -1)),
                   _createElementVNode("small", null, "请在此输入手机收到的 6 位验证码，还可尝试 " + _toDisplayString(login.value.verification.remaining) + " 次。", 1),
+                  status.value.wechat_configured ? (_openBlock(), _createElementBlock("small", _hoisted_37, "也可在原企微应用发送「/wxcode 6位验证码」。")) : _createCommentVNode("", true),
                   _withDirectives(_createElementVNode("input", {
                     "onUpdate:modelValue": _cache[10] || (_cache[10] = ($event) => verifying.value = $event),
                     "aria-label": "短信验证码",
@@ -1555,16 +1558,16 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     type: "submit",
                     class: "wg-primary",
                     disabled: isDisabled.value || !/^[0-9]{6}$/.test(verifying.value)
-                  }, "确认验证", 8, _hoisted_37)
-                ], 32)) : login.value.active ? (_openBlock(), _createElementBlock("div", _hoisted_38, [
+                  }, "确认验证", 8, _hoisted_38)
+                ], 32)) : login.value.active ? (_openBlock(), _createElementBlock("div", _hoisted_39, [
                   _createVNode(_sfc_main$4, {
                     name: "clock",
                     size: 32
                   }),
                   _createTextVNode(_toDisplayString(login.value.state === "WAIT_CONFIRM" ? "已扫码，请在手机上确认登录。" : "正在确认登录状态…"), 1)
                 ])) : _createCommentVNode("", true),
-                login.value.message ? (_openBlock(), _createElementBlock("p", _hoisted_39, _toDisplayString(login.value.message), 1)) : _createCommentVNode("", true),
-                _createElementVNode("div", _hoisted_40, [
+                login.value.message ? (_openBlock(), _createElementBlock("p", _hoisted_40, _toDisplayString(login.value.message), 1)) : _createCommentVNode("", true),
+                _createElementVNode("div", _hoisted_41, [
                   !login.value.active ? (_openBlock(), _createElementBlock("button", {
                     key: 0,
                     type: "button",
@@ -1574,36 +1577,36 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   }, [
                     _createVNode(_sfc_main$4, { name: "qr" }),
                     _createTextVNode(_toDisplayString(login.value.valid ? "重新登录" : "扫码登录"), 1)
-                  ], 8, _hoisted_41)) : _createCommentVNode("", true),
+                  ], 8, _hoisted_42)) : _createCommentVNode("", true),
                   login.value.state === "WAIT_SCAN" ? (_openBlock(), _createElementBlock("button", {
                     key: 1,
                     type: "button",
                     disabled: isDisabled.value,
                     onClick: _cache[13] || (_cache[13] = ($event) => act("qr"))
-                  }, "刷新并推送", 8, _hoisted_42)) : _createCommentVNode("", true),
+                  }, "刷新并推送", 8, _hoisted_43)) : _createCommentVNode("", true),
                   login.value.active ? (_openBlock(), _createElementBlock("button", {
                     key: 2,
                     type: "button",
                     disabled: isDisabled.value,
                     onClick: _cache[14] || (_cache[14] = ($event) => act("cancel"))
-                  }, "取消登录", 8, _hoisted_43)) : (_openBlock(), _createElementBlock("button", {
+                  }, "取消登录", 8, _hoisted_44)) : (_openBlock(), _createElementBlock("button", {
                     key: 3,
                     type: "button",
                     disabled: isDisabled.value,
                     onClick: _cache[15] || (_cache[15] = ($event) => act("check"))
-                  }, "检查登录", 8, _hoisted_44)),
+                  }, "检查登录", 8, _hoisted_45)),
                   login.value.valid && !login.value.active ? (_openBlock(), _createElementBlock("button", {
                     key: 4,
                     type: "button",
                     class: "wg-danger",
                     disabled: isDisabled.value,
                     onClick: _cache[16] || (_cache[16] = ($event) => act("logout"))
-                  }, "退出登录", 8, _hoisted_45)) : _createCommentVNode("", true)
+                  }, "退出登录", 8, _hoisted_46)) : _createCommentVNode("", true)
                 ])
               ]),
               _cache[47] || (_cache[47] = _createElementVNode("p", { class: "wg-hint" }, "两个扫码入口共用当前会话。手机确认与短信验证期间暂停换码和 CookieCloud 替换。退出后可手动扫码或同步 CookieCloud 恢复。", -1))
             ], 64)) : current.value === "应用管理" ? (_openBlock(), _createElementBlock(_Fragment, { key: 3 }, [
-              _createElementVNode("div", _hoisted_46, [
+              _createElementVNode("div", _hoisted_47, [
                 _createElementVNode("h3", null, "已管理应用 · " + _toDisplayString(managed.value.length), 1),
                 _createElementVNode("button", {
                   class: "wg-link",
@@ -1614,32 +1617,32 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   _createVNode(_sfc_main$4, { name: "arrow" })
                 ])
               ]),
-              _createElementVNode("div", _hoisted_47, [
+              _createElementVNode("div", _hoisted_48, [
                 _createElementVNode("button", {
                   type: "button",
                   disabled: isDisabled.value || !login.value?.valid,
                   onClick: _cache[18] || (_cache[18] = ($event) => act("discover"))
-                }, "获取应用", 8, _hoisted_48),
+                }, "获取应用", 8, _hoisted_49),
                 _createElementVNode("button", {
                   type: "button",
                   disabled: isDisabled.value || !!ipProgress.value || !login.value?.valid || !managed.value.length,
                   onClick: _cache[19] || (_cache[19] = ($event) => act("preview"))
-                }, "更新预览", 8, _hoisted_49),
+                }, "更新预览", 8, _hoisted_50),
                 _createElementVNode("button", {
                   type: "button",
                   class: "wg-primary",
                   disabled: isDisabled.value || !!ipProgress.value || !managed.value.length,
                   onClick: _cache[20] || (_cache[20] = ($event) => act("ip"))
-                }, _toDisplayString(ipProgress.value ? "处理中…" : "同步 IP"), 9, _hoisted_50)
+                }, _toDisplayString(ipProgress.value ? "处理中…" : "同步 IP"), 9, _hoisted_51)
               ]),
-              ipError.value ? (_openBlock(), _createElementBlock("p", _hoisted_51, _toDisplayString(ipError.value), 1)) : _createCommentVNode("", true),
+              ipError.value ? (_openBlock(), _createElementBlock("p", _hoisted_52, _toDisplayString(ipError.value), 1)) : _createCommentVNode("", true),
               _createVNode(_sfc_main$3, {
                 progress: ipProgress.value,
                 result: status.value.ip_result,
                 onLogs: showIpLogs
               }, null, 8, ["progress", "result"]),
               _cache[57] || (_cache[57] = _createElementVNode("p", { class: "wg-hint" }, "逐个核对企微白名单。已包含当前公网 IP 时跳过，缺少时才更新并回读。展开应用查看最近一次比对结果。", -1)),
-              !managed.value.length ? (_openBlock(), _createElementBlock("p", _hoisted_52, "在插件配置的「应用管理」中勾选要维护的应用。")) : _createCommentVNode("", true),
+              !managed.value.length ? (_openBlock(), _createElementBlock("p", _hoisted_53, "在插件配置的「应用管理」中勾选要维护的应用。")) : _createCommentVNode("", true),
               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(managed.value, ([id, app]) => {
                 return _openBlock(), _createElementBlock("details", {
                   key: id,
@@ -1648,14 +1651,14 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   _createElementVNode("summary", null, [
                     _createElementVNode("span", null, [
                       _createTextVNode(_toDisplayString(app.name || id) + " ", 1),
-                      app.name ? (_openBlock(), _createElementBlock("small", _hoisted_53, _toDisplayString(id), 1)) : _createCommentVNode("", true)
+                      app.name ? (_openBlock(), _createElementBlock("small", _hoisted_54, _toDisplayString(id), 1)) : _createCommentVNode("", true)
                     ]),
                     _createElementVNode("span", {
                       class: _normalizeClass(["wg-badge", app.pending === false ? "ok" : "wait"])
                     }, _toDisplayString(app.pending === false ? "已同步" : "待同步"), 3)
                   ]),
-                  app.error || app.preview_error ? (_openBlock(), _createElementBlock("p", _hoisted_54, _toDisplayString(app.preview_error || app.error), 1)) : _createCommentVNode("", true),
-                  _createElementVNode("dl", _hoisted_55, [
+                  app.error || app.preview_error ? (_openBlock(), _createElementBlock("p", _hoisted_55, _toDisplayString(app.preview_error || app.error), 1)) : _createCommentVNode("", true),
+                  _createElementVNode("dl", _hoisted_56, [
                     _cache[49] || (_cache[49] = _createElementVNode("dt", null, "管理 ID", -1)),
                     _createElementVNode("dd", null, _toDisplayString(app.app_id || "—"), 1),
                     _cache[50] || (_cache[50] = _createElementVNode("dt", null, "上次同步", -1)),
@@ -1677,11 +1680,11 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                     type: "button",
                     disabled: isDisabled.value || !!ipProgress.value,
                     onClick: ($event) => act("retry", id)
-                  }, "单独重试", 8, _hoisted_56)
+                  }, "单独重试", 8, _hoisted_57)
                 ]);
               }), 128))
             ], 64)) : current.value === "运行记录" ? (_openBlock(), _createElementBlock(_Fragment, { key: 4 }, [
-              _createElementVNode("div", _hoisted_57, [
+              _createElementVNode("div", _hoisted_58, [
                 _createElementVNode("h3", null, "运行记录 · " + _toDisplayString(logs.value.length), 1),
                 _withDirectives(_createElementVNode("select", {
                   "onUpdate:modelValue": _cache[21] || (_cache[21] = ($event) => filter.value = $event),
@@ -1694,13 +1697,13 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   [_vModelSelect, filter.value]
                 ])
               ]),
-              !logs.value.length ? (_openBlock(), _createElementBlock("p", _hoisted_58, "暂无匹配的记录")) : _createCommentVNode("", true),
+              !logs.value.length ? (_openBlock(), _createElementBlock("p", _hoisted_59, "暂无匹配的记录")) : _createCommentVNode("", true),
               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(logs.value, (row, i) => {
                 return _openBlock(), _createElementBlock("div", {
                   key: i,
                   class: "wg-log"
                 }, [
-                  _createElementVNode("div", _hoisted_59, [
+                  _createElementVNode("div", _hoisted_60, [
                     _createElementVNode("i", {
                       class: _normalizeClass(row.level === "info" ? "ok" : "wait")
                     }, null, 2),
@@ -1710,8 +1713,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   _createElementVNode("p", null, _toDisplayString(row.message), 1)
                 ]);
               }), 128))
-            ], 64)) : ["CookieCloud", "通知设置", "高级设置"].includes(current.value) ? (_openBlock(), _createElementBlock("div", _hoisted_60, [
-              _createElementVNode("div", _hoisted_61, [
+            ], 64)) : ["CookieCloud", "通知设置", "高级设置"].includes(current.value) ? (_openBlock(), _createElementBlock("div", _hoisted_61, [
+              _createElementVNode("div", _hoisted_62, [
                 _createElementVNode("h3", null, _toDisplayString(current.value), 1),
                 _createElementVNode("button", {
                   class: "wg-link",
@@ -1724,19 +1727,19 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
               current.value === "CookieCloud" ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
                 _createElementVNode("p", null, "最近同步 · " + _toDisplayString(_unref(stamp)(status.value.times?.cloud, true)) + "　" + _toDisplayString(status.value.health?.cloud || (status.value.cloud_configured ? "待同步" : "未配置")), 1),
                 _cache[59] || (_cache[59] = _createElementVNode("p", { class: "wg-hint" }, "测试只检查连接和解密。同步时先核对企业身份，有效的本地登录会继续保留。", -1)),
-                _createElementVNode("div", _hoisted_62, [
+                _createElementVNode("div", _hoisted_63, [
                   _createElementVNode("button", {
                     disabled: isDisabled.value || !status.value.cloud_enabled || login.value?.active,
                     onClick: _cache[23] || (_cache[23] = ($event) => act("test_cloud"))
-                  }, "测试连接", 8, _hoisted_63),
+                  }, "测试连接", 8, _hoisted_64),
                   _createElementVNode("button", {
                     class: "wg-primary",
                     disabled: isDisabled.value || !status.value.cloud_enabled || login.value?.active,
                     onClick: _cache[24] || (_cache[24] = ($event) => act("sync"))
-                  }, "立即同步", 8, _hoisted_64)
+                  }, "立即同步", 8, _hoisted_65)
                 ])
               ], 64)) : current.value === "通知设置" ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                _createElementVNode("div", _hoisted_65, [
+                _createElementVNode("div", _hoisted_66, [
                   _cache[61] || (_cache[61] = _createElementVNode("b", null, "企微应用", -1)),
                   _createElementVNode("button", {
                     class: "wg-link",
@@ -1750,9 +1753,9 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   ])
                 ]),
                 _createElementVNode("p", null, _toDisplayString(status.value.wechat_configured ? status.value.health?.wechat || "等待首次发送" : "请先配置企微消息来源和管理员 UserID"), 1),
-                status.value.wechat_issue ? (_openBlock(), _createElementBlock("p", _hoisted_66, _toDisplayString(status.value.wechat_issue), 1)) : _createCommentVNode("", true),
-                lastReply.value ? (_openBlock(), _createElementBlock("div", _hoisted_67, [
-                  _createElementVNode("div", _hoisted_68, [
+                status.value.wechat_issue ? (_openBlock(), _createElementBlock("p", _hoisted_67, _toDisplayString(status.value.wechat_issue), 1)) : _createCommentVNode("", true),
+                lastReply.value ? (_openBlock(), _createElementBlock("div", _hoisted_68, [
+                  _createElementVNode("div", _hoisted_69, [
                     _createElementVNode("i", {
                       class: _normalizeClass(lastReply.value.level === "info" ? "ok" : "wait")
                     }, null, 2),
@@ -1762,16 +1765,16 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
                   _createElementVNode("p", null, _toDisplayString(lastReply.value.message), 1)
                 ])) : _createCommentVNode("", true),
                 _cache[64] || (_cache[64] = _createElementVNode("p", { class: "wg-hint" }, "在企微应用发送 /wxstatus 测试收发。这里显示接口回执，手机收件情况请在应用内确认。", -1)),
-                _createElementVNode("div", _hoisted_69, [
+                _createElementVNode("div", _hoisted_70, [
                   _cache[63] || (_cache[63] = _createElementVNode("b", null, "PushPlus", -1)),
                   _createElementVNode("button", {
                     disabled: isDisabled.value || !status.value.push_enabled,
                     onClick: _cache[26] || (_cache[26] = ($event) => act("test"))
-                  }, "测试 PushPlus", 8, _hoisted_70)
+                  }, "测试 PushPlus", 8, _hoisted_71)
                 ]),
                 _createElementVNode("p", null, _toDisplayString(status.value.push_enabled ? status.value.health?.push || "待测试" : "未开启"), 1),
                 _cache[65] || (_cache[65] = _createElementVNode("p", { class: "wg-hint" }, "企微发送失败时转个人 PushPlus。可信 IP 与后台登录同时失效时，提醒扫码登录。备用推送失败请查看 MP 站内消息。", -1))
-              ], 64)) : (_openBlock(), _createElementBlock("p", _hoisted_71, "点击「打开配置」，进入高级设置检测公网 IP、恢复国内默认查询源或调整任务周期。"))
+              ], 64)) : (_openBlock(), _createElementBlock("p", _hoisted_72, "点击「打开配置」，进入高级设置检测公网 IP、恢复国内默认查询源或调整任务周期。"))
             ])) : _createCommentVNode("", true)
           ], 64)) : _createCommentVNode("", true),
           __props.configMode && __props.initial ? (_openBlock(), _createBlock(_sfc_main$1, {
