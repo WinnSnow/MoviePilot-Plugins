@@ -20,7 +20,7 @@ from app.plugins.wecomipguard.models import (
     migrate_ip_sources,
 )
 from app.plugins.wecomipguard.pushplus import Notifications, PushPlus
-from conftest import SERVICE_MODULE
+from conftest import SERVICE_MODULE, TARGET
 from conftest import Channel as MessageChannel
 from fastapi import Response
 from test_cookiecloud import encrypted_document
@@ -556,19 +556,26 @@ def test_application_status_qr_refresh_and_mp_event_contract(application_plugin,
         assert hidden not in logs
 
 
+@pytest.mark.parametrize(
+    "login,code,arg",
+    [("/wxlogin", "/wxcode", "012345")]
+    + ([("/登录", "/验证码", "012345"), ("/wxlogin", "/验证码", "+ 012345")] if TARGET == "v3" else []),
+)
 def test_application_wxcode_submits_to_same_scan_and_resumes_sync(
-    application_plugin, local_peers, rig, caplog
+    application_plugin, local_peers, rig, caplog, login, code, arg
 ):
     host, env = application_plugin, local_peers
     caplog.set_level("INFO", logger="wecomipguard")
+    host.send(login)
     host.send("/wxlogin")
+    assert env.logins == env.uploads == 1
     env.qr_stage = "QRCODE_SCAN_SUCC"
     rig.drain(host.guard, 2)
     assert "/wxcode" in env.application[-1]["text"]["content"]
     nonce = host.guard.login.verification.nonce
     host.send("/wxcode")
     assert "等待短信验证" in env.application[-1]["text"]["content"]
-    host.send("/wxcode", arg_str="012345", message_id="verification")
+    host.send(code, arg_str=arg, message_id="verification")
     host.send("/wxcode", arg_str="012345", message_id="verification")
     assert host.guard.login.valid and env.signed_in and len(env.writes) == 1
     assert sum(path == "/mobile_confirm/confirm_captcha" for _, _, path in env.calls) == 1

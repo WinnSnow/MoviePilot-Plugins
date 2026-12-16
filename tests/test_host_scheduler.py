@@ -21,11 +21,11 @@ def test_default_model_and_market():
     plugin = WeComIPGuard()
     manifest = Path(__file__).parents[1] / f"package.{TARGET}.json"
     entry = json.loads(manifest.read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.5", "v3": "2.0.0"}[TARGET]
+    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.5", "v3": "2.0.1"}[TARGET]
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []
-    assert len(plugin.get_command()) == 10
+    assert len(plugin.get_command()) == {"v2": 10, "v3": 20}[TARGET]
     assert Config.load(plugin.get_form()[1]) == Config()
     assert plugin.get_form()[1]["ip_sources"] == list(IP_SOURCES)
     assert not plugin.get_state()

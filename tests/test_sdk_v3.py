@@ -12,6 +12,7 @@ import pytest
 from app.plugins.wecomipguard import WeComIPGuard, ip_manager
 from app.plugins.wecomipguard.api_models import DiagnosticResult, StatusResult
 from app.plugins.wecomipguard.browser import open_page
+from app.plugins.wecomipguard.commands import COMMANDS, CommandGate
 from app.plugins.wecomipguard.delivery import DeliveryError, channel_config, channel_names
 from app.plugins.wecomipguard.models import IP_SOURCES, Cancelled, Config, ConfigError, NetworkError
 from app.sdk import browser
@@ -58,7 +59,79 @@ def test_early_v3_host_base_class(monkeypatch):
     plugin = module.WeComIPGuard()
     assert isinstance(plugin, EarlyHost)
     assert plugin.get_render_mode() == ("vue", "dist/assets")
-    assert len(plugin.get_command()) == 10
+    assert {spec["cmd"] for spec in plugin.get_command()} >= {"/wxlogin", "/登录"}
+
+
+def test_bilingual_registration_and_help(rig):
+    pairs = {
+        "/登录": "/wxlogin",
+        "/二维码": "/wxqr",
+        "/验证码": "/wxcode",
+        "/状态": "/wxstatus",
+        "/更新IP": "/wxip",
+        "/同步": "/wxsync",
+        "/检查": "/wxcheck",
+        "/取消": "/wxcancel",
+        "/测试": "/wxtest",
+        "/帮助": "/wxhelp",
+    }
+    specs = WeComIPGuard.get_command()
+    registry = {spec["cmd"]: spec for spec in specs}
+    assert len(registry) == len(specs) == 20
+    assert set(pairs.values()) == set(COMMANDS)
+    g = rig.build()
+    assert g.command(event("/帮助"))
+    rig.drain(g)
+    help_text = rig.logs.wechat[-1][2]
+    assert len(help_text.splitlines()) == len(pairs)
+    gate = CommandGate(rig.config, rig.clock)
+    for alias, cmd in pairs.items():
+        assert registry[alias] == {**registry[cmd], "cmd": alias, "show": False}
+        assert f"{cmd} = {alias}  {COMMANDS[cmd][1]}" in help_text
+        data = event(alias)
+        assert gate.accept(data).name == COMMANDS[cmd][0]
+        assert data["command"] == alias
+        assert gate.accept(event(cmd)) is None
+
+
+def test_aliases_keep_source_admin_arguments_and_exact_matching(rig):
+    g = rig.build()
+    for data in (
+        event("/登录", user="stranger"),
+        event("/登录", source="企微 2"),
+        event("/登录", channel="Telegram"),
+        event("/登录", action="other"),
+        event("/登录", arg_str="extra"),
+        event("登录"),
+        event("/登录中"),
+        event("/验证码 012345"),
+        event(["/登录"]),
+    ):
+        assert not g.command(data)
+    assert not g.scheduler.jobs and not rig.logs.wechat and not rig.peer.qrs
+
+
+def test_alias_verification_shares_owner_and_retry_budget(rig):
+    g = rig.build(admins=("admin", "second"), auto_sync=False)
+    assert g.command(event("/登录"))
+    rig.drain(g)
+    rig.peer.polls = ["verify"]
+    rig.drain(g, 2)
+    assert "/验证码 6位验证码" in rig.logs.wechat[-1][2]
+    assert g.command(event("/验证码", user="second", arg_str="012345"))
+    rig.drain(g)
+    assert "发起人" in rig.logs.wechat[-1][2] and g.login.verification.attempts == 0
+    assert g.command(event("/验证码", arg_str="123"))
+    rig.drain(g)
+    assert "格式" in rig.logs.wechat[-1][2] and g.login.verification.attempts == 0
+    assert g.command(event("/wxcode", arg_str="529018"))
+    assert not g.command(event("/验证码", arg_str="+ 529018"))
+    rig.drain(g)
+    assert g.login.verification.attempts == 1
+    assert g.command(event("/验证码", arg_str="+ 012345"))
+    rig.drain(g)
+    assert g.login.valid
+    assert not g.command(event("/wxcode", arg_str="012345"))
 
 
 def test_v2_upgrade_preserves_existing_state(tmp_path):
@@ -109,8 +182,8 @@ def test_clone_does_not_consume_original_command(rig):
 
     primary, clone = WeComIPGuard(), WeComIPGuardOffice()
     primary._guard, clone._guard = rig.build(), rig.build()
-    assert len(primary.get_command()) == 10 and not clone.get_command()
-    request = SimpleNamespace(event_data=event("/wxlogin"))
+    assert len(primary.get_command()) == 20 and not clone.get_command()
+    request = SimpleNamespace(event_data=event("/登录"))
     for instance in (clone, primary):
         instance.command_action(request)
         rig.drain(instance._guard)

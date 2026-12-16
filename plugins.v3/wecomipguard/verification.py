@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from .models import GuardError
 
-WXCODE_USAGE = "在企微自建应用中发送「/wxcode 6位验证码」，指令和数字之间留一个空格。"
+WXCODE_USAGE = "在企微自建应用中发送「/wxcode 6位验证码」或「/验证码 6位验证码」，指令和数字之间留一个空格。"
 
 
 def valid_code(code):

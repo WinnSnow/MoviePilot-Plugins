@@ -142,6 +142,7 @@ def test_federated_components(rig, ui):
     page.get_by_label("刷新状态").click()
     page.get_by_label("短信验证码").wait_for()
     page.get_by_text("也可在原企微应用发送", exact=False).wait_for()
+    assert ("/验证码 6位验证码" in page.locator(".wg-body").inner_text()) == (TARGET == "v3")
     assert 285 < int(page.locator(".wg-badge.wait").inner_text().split()[1]) <= 300
     screenshot(page, "verification")
     page.get_by_label("短信验证码").fill("012345")
@@ -163,6 +164,7 @@ def test_federated_components(rig, ui):
     page.get_by_role("button", name="应用管理", exact=True).click()
     page.locator(".wg-choice input").first.uncheck()
     page.get_by_role("button", name="通知设置", exact=True).click()
+    assert ("/帮助" in page.locator(".wg-body").inner_text()) == (TARGET == "v3")
     page.locator("input[type=password]").fill("private-token")
     screenshot(page, "notifications")
     page.get_by_role("button", name="高级设置", exact=True).click()

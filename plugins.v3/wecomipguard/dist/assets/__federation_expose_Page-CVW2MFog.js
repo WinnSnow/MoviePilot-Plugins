@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { _ as _sfc_main$1 } from './Console.vue_vue_type_script_setup_true_lang-CVS9IfDO.js';
+import { _ as _sfc_main$1 } from './Console.vue_vue_type_script_setup_true_lang-Bi2Zn3Eg.js';
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from app.plugins.wecomipguard.commands import COMMANDS, Command, CommandGate, registration
 from app.plugins.wecomipguard.models import ConfigError, LoginState
+from conftest import TARGET
 from conftest import Channel as MessageChannel
 
 
@@ -60,8 +61,13 @@ def test_registered_commands_exact(rig):
         "/wxtest",
         "/wxhelp",
     }
+    visible = [spec for spec in registry if spec.get("show", True)]
+    assert [spec["cmd"] for spec in visible] == list(COMMANDS)
+    if TARGET == "v2":
+        assert registry == visible
+        assert CommandGate(rig.config).accept(event("/登录")) is None
     gate = CommandGate(rig.config, rig.clock)
-    for spec in registry:
+    for spec in visible:
         command = spec["cmd"]
         assert spec["event"] == "plugin.action"
         assert spec["data"] == {"action": "wecomipguard", "command": command}

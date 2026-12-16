@@ -11,7 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 V2 = ROOT / "plugins.v2/wecomipguard"
 V3 = ROOT / "plugins.v3/wecomipguard"
 HOST_MODULES = {"__init__.py", "browser.py"}
+# V3 wraps the shared gate with bilingual command registration.
+SHARED_NAMES = {"commands.py": "command_core.py"}
 SDK_EDITS = {
+    "verification.py": [
+        ("「/wxcode 6位验证码」", "「/wxcode 6位验证码」或「/验证码 6位验证码」"),
+    ],
     "storage.py": [("from app.log import logger", "from app.sdk.logging import logger")],
     "delivery.py": [
         (
@@ -37,7 +42,7 @@ def shared_files():
             if source.count(old) != 1:
                 raise ValueError(f"Review host adapter in {path.name}")
             source = source.replace(old, new)
-        yield V3 / path.name, source
+        yield V3 / SHARED_NAMES.get(path.name, path.name), source
 
 
 def sync(check=False):

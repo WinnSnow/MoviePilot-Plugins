@@ -2,7 +2,7 @@
   "WeComIPGuard": {
     "name": "企微可信IP守护",
     "description": "自动维护多应用的企业微信可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 提醒和企微指令。",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "icon": "Wecom_A.png",
     "author": "WinnSnow",
     "plugin_readme": "https://github.com/WinnSnow/MoviePilot-Plugins/blob/main/plugins.v3/wecomipguard/README.md",
@@ -11,6 +11,7 @@
     "release": true,
     "system_version": ">=3.0.0,<4",
     "history": {
+      "v2.0.1": "10 条企微指令同时支持中文和英文，如 /登录 与 /wxlogin。发送 /帮助 查看对照表，发送 /验证码 加 6 位短信验证码直接验证。",
       "v2.0.0": "适配 MoviePilot V3 的插件 SDK、企微渠道、管理接口和浏览器。保留 V2 的配置字段、扫码登录、/wxcode 短信验证及多应用可信 IP 同步。",
       "v1.0.5": "扫码后可在原企微自建应用使用 /wxcode 加 6 位短信验证码直接验证。无参数时查询状态，保留登录管理页入口。",
       "v1.0.4": "区分 AgentID 和后台管理 ID，支持自建应用白名单读取接口，显示失败阶段与企微错误码。企微来源可选择 MP 已启用的应用渠道。",

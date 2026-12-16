@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { numeric, stamp, unique, type Api, type AppInfo, type Config, type Status, type Tab } from './types'
 import Icon from './Icon.vue'
 import IpSources from './IpSources.vue'
-import { v3 } from './target'
+import { codeCommand, statusCommand, v3 } from './target'
 
 type FormConfig = Config & { _ip_defaults?: string[]; _ip_pending?: boolean; _wechat_sources?: string[] | null }
 const props = defineProps<{ api: Api; initial: FormConfig; status?: Status; current: Tab; busy: boolean }>()
@@ -176,10 +176,10 @@ function save() {
         <p v-if="channels?.length === 0" class="wg-note wg-warn">未找到可用的企微自建应用，请检查 MP 渠道是否启用、名称是否重复。</p>
         <p v-else-if="missingChannel" class="wg-note wg-warn">原来源与 MP 渠道名称不匹配，请重新选择并保存。</p>
         <p v-if="status?.wechat_issue" class="wg-hint">{{ status.wechat_issue }}</p>
-        <p v-if="v3" class="wg-hint">选择 V3 中的企微自建应用连接，开启交互并允许该管理员使用指令。保存后在应用发送 /wxstatus 测试。</p>
+        <p v-if="v3" class="wg-hint">选择 V3 中的企微自建应用连接，开启交互并允许该管理员使用指令。保存后发送 {{ statusCommand }} 测试，发送 /帮助 查看中英文指令。</p>
         <p v-else class="wg-hint">来源选 MP 日志「收到来自 … 的微信消息」中的渠道名称。保存后在应用发送 /wxstatus，插件会优先回复发起人。</p>
         <p class="wg-hint">单管理员时，自动登录二维码也优先发到企微。多人时，自动扫码通知走个人 PushPlus。</p>
-        <p class="wg-hint">扫码后若需要短信验证，在原应用发送「/wxcode 6位验证码」即可提交。企微会话和 MP 收信日志可能保留原文。</p>
+        <p class="wg-hint">扫码后若需要短信验证，在原应用发送{{ codeCommand }}即可提交。企微会话和 MP 收信日志可能保留原文。</p>
         <label class="wg-row wg-switch"><span>额外发送日常企微通知<small>发给已配置的管理员。关闭后仍会回复指令。</small></span><input type="checkbox" role="switch" v-model="model.wechat_notify"/></label>
       </section>
       <section class="wg-panel">
