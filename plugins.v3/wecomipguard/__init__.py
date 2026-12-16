@@ -46,7 +46,7 @@ class WeComIPGuard(_PluginBase):
         "自动维护多应用的企业微信可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 提醒和企微指令。"
     )
     plugin_icon = "Wecom_A.png"
-    plugin_version = "2.0.1"
+    plugin_version = "2.0.2"
     plugin_label = "消息通知"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"

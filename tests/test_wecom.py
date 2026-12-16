@@ -150,6 +150,31 @@ def test_mixed_protocol_and_expiry_is_uncertain(monkeypatch):
         client.check()
 
 
+@pytest.mark.parametrize("status", [404, 405])
+def test_post_login_rejection_is_preserved_if_get_route_unavailable(monkeypatch, status):
+    client = WeCom(Config())
+    responses = iter([reply('cb({"errCode":-3});'), reply("<html>missing</html>", status)])
+    methods = []
+
+    def respond(method, *args, **kwargs):
+        methods.append(method)
+        return next(responses)
+
+    monkeypatch.setattr(client.session, "request", respond)
+    with pytest.raises(LoginExpired, match="errCode=-3"):
+        client.check()
+    assert methods == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("first", [reply("{}", 404), reply("invalid"), reply('{"errCode":-4}')])
+def test_missing_get_route_alone_never_means_expiry(monkeypatch, first):
+    client = WeCom(Config())
+    responses = iter([first, reply("missing", 404)])
+    monkeypatch.setattr(client.session, "request", lambda *a, **kw: next(responses))
+    with pytest.raises(ProtocolError):
+        client.check()
+
+
 @pytest.mark.parametrize(
     "status,state",
     [

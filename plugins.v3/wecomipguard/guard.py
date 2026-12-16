@@ -7,7 +7,7 @@ from threading import Lock
 
 from .commands import COMMAND_NAMES, HELP, Command, CommandGate
 from .ip_manager import IPManager, detect
-from .login import LOGIN_PAGE, Login
+from .login import LOCAL_FIRST, LOGIN_PAGE, Login
 from .models import (
     EVENTS,
     LABELS,
@@ -142,7 +142,9 @@ class Guard:
         try:
             if "check" in due:
                 self._execute("check")
-            if "periodic_cloud" in due and ("check" not in due or self.login.valid):
+            # V2's keepalive already checks local login and its recovery path.
+            overlap = "check" in due and (LOCAL_FIRST or not self.login.valid)
+            if "periodic_cloud" in due and not overlap:
                 if not self.login.active and self.cloud.configured:
                     self._execute("periodic_cloud")
             if "integrity" in due or "periodic_ip" in due:
@@ -163,6 +165,8 @@ class Guard:
         if not progress and self.scheduler.queued("manual_ip", "manual_retry", "manual_preview"):
             progress = "IP 任务已排队，等待前一项任务完成"
         snapshot = self.store.snapshot()
+        # Keep the last actual cloud check and its timestamp separate from the live status.
+        snapshot["health"]["cloud_status"] = self.login.cloud_status()
         snapshot.pop("incidents")
         snapshot.pop("auto_scan_used")
         selected = self.config.agent_ids
@@ -194,7 +198,7 @@ class Guard:
         return (
             f"登录 · {LABELS[self.login.state]}\n公网 IP · {mask(self.store.get('ip'))}\n"
             f"管理应用 · {len(self.config.agent_ids)} 个，待同步 {len(pending)} 个\n"
-            f"CookieCloud · {self.store.get('health').get('cloud', '未检查')}"
+            f"CookieCloud · {self.login.cloud_status()}"
         )
 
     def command(self, data):

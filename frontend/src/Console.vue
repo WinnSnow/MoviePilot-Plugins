@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { codeCommand, statusCommand, version } from './target'
+import { codeCommand, statusCommand, v3, version } from './target'
+import CloudStatus from './CloudStatus.vue'
 import Icon from './Icon.vue'
 import IpActivity from './IpActivity.vue'
 import Settings from './Settings.vue'
@@ -43,9 +44,11 @@ const loading = computed(() => !!status.value?.scheduler?.running || busy.value 
 const summary = computed(() => {
   const s = status.value
   if (!s) return []
+  const cloud = s.health?.cloud_status || '待检查'
+  const standby = !v3 && s.login?.valid && s.cloud_enabled && s.cloud_configured
   return [
     ['登录状态', s.login?.label || '未登录', s.login?.valid ? 'ok' : 'wait'],
-    ['CookieCloud', !s.cloud_enabled ? '未启用' : !s.cloud_configured ? '未配置' : s.health?.cloud || '待检查', ''],
+    ['CookieCloud', cloud.split('。')[0], standby ? 'off' : ''],
     ['Cookie 保活', s.health?.keepalive || '待检查', ''],
     ['PushPlus', !s.push_enabled ? '未启用' : s.health?.push || '待测试', ''],
   ].map(([name, value, color]) => ({
@@ -249,7 +252,7 @@ onBeforeUnmount(() => {
           <div class="wg-clockgrid">
             <span>上次 IP 检查<b>{{ stamp(status.times.ip) }}</b></span>
             <span>上次 Cookie 保活<b>{{ stamp(status.times.keepalive) }}</b></span>
-            <span>上次 CC 同步<b>{{ stamp(status.times.cloud) }}</b></span>
+            <span>上次云端核验<b>{{ stamp(status.times.cloud) }}</b></span>
             <span>下次计划执行<b>{{ stamp(status.scheduler.next_at) }}</b></span>
           </div>
           <div class="wg-row wg-heading"><h3>最近动态</h3>
@@ -342,8 +345,7 @@ onBeforeUnmount(() => {
           <div class="wg-panel">
             <div class="wg-row"><h3>{{ current }}</h3><button class="wg-link" @click="emit('switch')">打开配置 <Icon name="arrow"/></button></div>
             <template v-if="current === 'CookieCloud'">
-              <p>最近同步 · {{ stamp(status.times?.cloud, true) }}　{{ status.health?.cloud || (status.cloud_configured ? '待同步' : '未配置') }}</p>
-              <p class="wg-hint">测试只检查连接和解密。同步时先核对企业身份，有效的本地登录会继续保留。</p>
+              <CloudStatus :status="status"/>
               <div class="wg-buttons">
                 <button :disabled="isDisabled || !status.cloud_enabled || login?.active" @click="act('test_cloud')">测试连接</button>
                 <button class="wg-primary" :disabled="isDisabled || !status.cloud_enabled || login?.active" @click="act('sync')">立即同步</button>

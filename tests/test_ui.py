@@ -280,6 +280,62 @@ def test_sync_button_progress_result_logs_and_error(rig, ui):
     assert button.is_enabled()
 
 
+def test_cloud_panel_local_first_or_independent_remote_validation(rig, ui):
+    page, plugin = ui
+    rig.store.status("cloud", "未确认企微应用列表接口状态")
+    rig.cloud.data = rig.cookie("bad")
+    g = plugin._guard = rig.build(auto_sync=False)
+    g.login.start()
+    rig.peer.polls = ["complete"]
+    rig.drain(g, 2)
+    g.start(threaded=False)
+    rig.drain(g)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("mount('Page')")
+    page.get_by_role("button", name="CookieCloud", exact=True).click()
+    body = page.locator(".wg-body")
+    expected = "待命，本地会话有效" if TARGET == "v2" else "本地扫码登录有效，不影响功能使用"
+    body.get_by_text(expected, exact=False).wait_for()
+    assert "未确认" not in body.inner_text() and "本地会话 · 扫码登录" in body.inner_text()
+    screenshot(page, "cloud-local")
+    page.get_by_role("button", name="立即同步").click()
+    page.get_by_role("status").get_by_text("未读取 CookieCloud" if TARGET == "v2" else expected).wait_for()
+    assert rig.cloud.count == (0 if TARGET == "v2" else 2)
+    page.get_by_role("button", name="测试连接").click()
+    body.get_by_text("上次连接测试", exact=False).wait_for()
+    assert expected in body.inner_text() and "连接与解密成功" in body.inner_text()
+    assert rig.cloud.count == (1 if TARGET == "v2" else 3)
+    assert g.login.valid and rig.store.read_session() == rig.cookie("scan")
+    page.evaluate("initial=>mount('Config',initial)", g.config.model())
+    page.get_by_role("button", name="CookieCloud", exact=True).click()
+    body.get_by_text(expected, exact=False).wait_for()
+    assert ("优先核验本地会话" in body.inner_text()) == (TARGET == "v2")
+    page.set_viewport_size({"width": 320, "height": 800})
+    assert body.evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
+
+
+def test_cloud_panel_expired_without_local_login(rig, ui):
+    page, plugin = ui
+    rig.cloud.data = rig.cookie("bad")
+    g = plugin._guard = rig.build(auto_login=False, browser_check=False)
+    g.start(threaded=False)
+    rig.drain(g)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("mount('Page')")
+    page.get_by_role("button", name="CookieCloud", exact=True).click()
+    body = page.locator(".wg-body")
+    body.get_by_text("请扫码登录，或更新 CookieCloud", exact=False).wait_for()
+    assert "CookieCloud 服务器的 Cookie 已失效" in body.inner_text()
+    assert "不影响功能使用" not in body.inner_text()
+    screenshot(page, "cloud-expired")
+    g.login.start()
+    rig.peer.polls = ["complete"]
+    rig.drain(g, 2)
+    page.get_by_label("刷新状态").click()
+    body.get_by_text("待命，本地会话有效" if TARGET == "v2" else "不影响功能使用", exact=False).wait_for()
+    assert "请扫码登录，或更新" not in body.inner_text()
+
+
 def test_application_receipts_on_phone(rig, ui):
     from app.plugins.wecomipguard.delivery import DeliveryError
     from test_commands import event

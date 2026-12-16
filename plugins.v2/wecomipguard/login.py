@@ -22,6 +22,9 @@ from .verification import WXCODE_USAGE, InvalidVerification, Verification
 from .wecom import VerifyRejected, WeCom
 
 LOGIN_PAGE = "打开 MoviePilot → 插件 → 企微可信IP守护 → 登录管理"
+# Build-time host policy. V3 still validates the remote session on each sync.
+LOCAL_FIRST = True
+CLOUD_EXPIRED = "CookieCloud 服务器的 Cookie 已失效"
 
 
 class Login:
@@ -162,6 +165,67 @@ class Login:
             if self.client is not client:
                 client.close()
 
+    def _local_cookies(self):
+        if self.valid and self.client:
+            return self.client.cookies
+        return self.store.read_session()
+
+    def _check_failed(self, exc):
+        self.store.status("keepalive", str(exc))
+        if self.valid:
+            self._state(LoginState.LOGGED_IN, "上次检查异常，保留有效会话")
+        else:
+            self._state(LoginState.IDLE, str(exc))
+
+    def _validate_local(self, cookies, *, startup=False):
+        """Only a missing or explicitly rejected session permits cloud recovery."""
+        self._state(LoginState.CHECKING)
+        if cookies:
+            try:
+                return self._validate(
+                    self._new(cookies),
+                    self.store.get("cookie_source") or "本地",
+                    restored=not self.valid and not startup,
+                )
+            except LoginExpired:
+                pass
+            except Cancelled:
+                raise
+            except GuardError as exc:
+                self._check_failed(exc)
+                raise
+        self.valid = False
+        if self.client:
+            self.client.close()
+            self.client = None
+        self.identity = None
+        self._state(LoginState.EXPIRED)
+        return False
+
+    def cloud_expiry_message(self):
+        if not self.valid:
+            return f"{CLOUD_EXPIRED}。请扫码登录，或更新 CookieCloud 中的企微 Cookie。"
+        if self.store.get("health").get("keepalive") != "正常":
+            return f"{CLOUD_EXPIRED}。已保留本地会话，请检查最近一次保活结果。"
+        source = "本地扫码登录" if self.store.get("cookie_source") == "扫码登录" else "本地登录"
+        return f"{CLOUD_EXPIRED}。{source}有效，不影响功能使用。"
+
+    def cloud_status(self):
+        if not self.config.cc_enabled:
+            return "未启用"
+        if self.store.get("paused"):
+            return "已退出，暂停自动同步"
+        if not self.cloud.configured:
+            return "未配置"
+        health = self.store.get("health")
+        if LOCAL_FIRST and self.valid:
+            if health.get("keepalive") != "正常":
+                return "待命，本地会话待复核"
+            return "待命，本地会话有效"
+        if health.get("cloud") == CLOUD_EXPIRED:
+            return self.cloud_expiry_message()
+        return health.get("cloud", "待检查")
+
     def sync(self, test=False, automatic=False):
         if self.active:
             return "登录进行中，已暂停 CookieCloud 同步"
@@ -169,8 +233,21 @@ class Login:
             return "CookieCloud 未开启"
         if automatic and self.store.get("paused"):
             return "已退出登录，暂停自动同步"
+        if LOCAL_FIRST and not test and not self.store.get("paused"):
+            cookies = self._local_cookies()
+            if self._validate_local(cookies):
+                result = "本地会话验证通过，未读取 CookieCloud"
+                if not automatic:
+                    self.store.record("CookieCloud", result)
+                return result
+            if cookies:
+                self.store.status("keepalive", "登录失效")
+        return self._pull_cloud(test=test, automatic=automatic)
+
+    def _pull_cloud(self, *, test=False, automatic=False):
         previous = self.state
         self._state(LoginState.SYNCING)
+        key = "cloud_test" if test else "cloud"
         try:
             cookies = self.cloud.download()
             if test:
@@ -182,17 +259,21 @@ class Login:
                 result = "CookieCloud 已恢复登录" if adopted else "云端会话验证通过，保留本地有效登录"
                 if not adopted and automatic:
                     self.notify.notify("cc_ok", "CookieCloud 正常", result)
-            self.store.status("cloud", "正常")
-            self.store.recovered("cloud")
+            self.store.status(key, result if test else "正常")
+            self.store.recovered(key)
             if test or not automatic:
                 self.store.record("CookieCloud", result)
             return result
         except Cancelled:
             raise
         except GuardError as exc:
-            self.store.status("cloud", str(exc))
-            if self.store.incident("cloud", self.config.remind_minutes * 60):
-                self.store.record("CookieCloud", str(exc), "warning")
+            expired = isinstance(exc, LoginExpired)
+            self.store.status(key, CLOUD_EXPIRED if expired else str(exc))
+            message = self.cloud_expiry_message() if expired else str(exc)
+            if self.store.incident(key, self.config.remind_minutes * 60):
+                self.store.record("CookieCloud 连接测试" if test else "CookieCloud", message, "warning")
+            if expired:
+                raise LoginExpired(message) from None
             raise
         finally:
             if self.state == LoginState.SYNCING:
@@ -203,34 +284,19 @@ class Login:
             return "登录进行中，保留当前登录上下文"
         if self.store.get("paused"):
             return "已退出登录，请手动扫码或同步 CookieCloud"
-        self._state(LoginState.CHECKING)
-        cookies = self.client.cookies if self.valid and self.client else self.store.read_session()
+        cookies = self._local_cookies()
+        if self._validate_local(cookies, startup=startup):
+            self.notify.notify("keepalive", "企微保活正常", "企业身份已核对")
+            if (
+                not LOCAL_FIRST
+                and startup
+                and self.config.cc_startup
+                and self.config.cc_enabled
+                and self.cloud.configured
+            ):
+                self._try_cloud()
+            return "登录正常"
         try:
-            if cookies:
-                try:
-                    self._validate(
-                        self._new(cookies),
-                        self.store.get("cookie_source") or "本地",
-                        restored=not self.valid and not startup,
-                    )
-                except LoginExpired:
-                    pass
-                else:
-                    self.notify.notify("keepalive", "企微保活正常", "企业身份已核对")
-                    if (
-                        startup
-                        and self.config.cc_startup
-                        and self.config.cc_enabled
-                        and self.cloud.configured
-                    ):
-                        self._try_cloud()
-                    return "登录正常"
-            self.valid = False
-            if self.client:
-                self.client.close()
-                self.client = None
-            self.identity = None
-            self._state(LoginState.EXPIRED)
             if self.config.cc_enabled and (self.config.cc_startup if startup else self.config.cc_on_expiry):
                 if self._try_cloud():
                     return "CookieCloud 已恢复登录"
@@ -248,16 +314,13 @@ class Login:
         except Cancelled:
             raise
         except GuardError as exc:
-            self.store.status("keepalive", str(exc))
-            if self.valid:
-                self._state(LoginState.LOGGED_IN, "上次检查异常，保留有效会话")
-            else:
-                self._state(LoginState.IDLE, str(exc))
+            self._check_failed(exc)
             raise
 
     def _try_cloud(self):
         try:
-            self.sync(automatic=True)
+            # check() already decided whether local login permits this download.
+            self._pull_cloud(automatic=True)
         except Cancelled:
             raise
         except GuardError:
@@ -472,6 +535,8 @@ class Login:
         return self._finish(LoginState.CANCELLED, "本轮登录已取消")
 
     def logout(self):
+        # A delayed retry of a manual sync must not sign the user back in.
+        self.scheduler.cancel("retry_sync")
         self.close()
         self.store.forget_session()
         self.store.set(paused=True, auto_scan_used=True)

@@ -4,8 +4,8 @@
 
 | MoviePilot | 插件版本 | 本地仓库下载 | 说明 |
 |---|---|---|---|
-| V3，3.0.0 至 3.x | **2.0.1** | [V3 发布包](https://github.com/WinnSnow/MoviePilot-Plugins/releases) | [升级、格式与验收](docs/V3.md) |
-| V2，2.12.0 至 2.x | 1.0.5 | [V2 安装包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/download/v1.0.5/WeComIPGuard-v1.0.5.zip) | [V2 验收报告](docs/ACCEPTANCE.md) |
+| V3，3.0.0 至 3.x | **2.0.2** | [V3 发布包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/tag/WeComIPGuard_v2.0.2) | [升级、格式与验收](docs/V3.md) |
+| V2，2.12.0 至 2.x | **1.0.6** | [V2 安装包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/download/v1.0.6/WeComIPGuard-v1.0.6.zip) | [V2 验收报告](docs/ACCEPTANCE.md) |
 
 **首次使用建议先留空应用列表**。启用后完成登录，核对企业，再选择应用。保存已选应用会重新加载插件，并立即启动巡检和同步。首次运行已有的 IP 会保留，插件不会将其记为自己添加的地址。
 
@@ -21,7 +21,7 @@
 https://github.com/WinnSnow/MoviePilot-Plugins
 ```
 
-保存并刷新市场，搜索 **企微可信IP守护**，确认作者 **WinnSnow**、来源 `WinnSnow/MoviePilot-Plugins`。V3 从 **2.0.1** 起支持[中英文指令](#指令列表)，V2 使用 **1.0.5**。宿主分别使用 [V3 索引](./package.v3.json) 或 [V2 索引](./package.v2.json)。
+保存并刷新市场，搜索 **企微可信IP守护**，确认作者 **WinnSnow**、来源 `WinnSnow/MoviePilot-Plugins`。V3 从 **2.0.1** 起支持[中英文指令](#指令列表)。宿主分别使用 [V3 索引](./package.v3.json) 或 [V2 索引](./package.v2.json)。
 
 **从 V2 升到 V3** 时，先停用旧插件并备份插件配置和整个 `/config/plugins/WeComIPGuard/` 目录。安装 V3 版后核对原配置、企微连接和企业 ID，再启用。其他仓库也有同 ID 插件，安装前请确认来源，避免覆盖另一实现的配置。详见 [V3 迁移步骤](docs/V3.md)。
 
@@ -81,6 +81,16 @@ python -m playwright install chromium
 
 ## 登录、CookieCloud 和验证
 
+扫码会话加密保存在插件本地。CookieCloud 提供浏览器同步的备用会话，插件只读取其中的企微数据，不上传 Cookie，也不修改其他站点的数据。
+
+| 操作 | V2 · 1.0.6 | V3 · 2.0.2 |
+|---|---|---|
+| 启动、定时同步或点击「立即同步」 | 优先核验本地。本地有效时显示「待命，本地会话有效」，不会下载云端数据 | 沿用独立的云端核验，保留有效的本地登录 |
+| 本地缺少会话或企微明确要求重新登录 | 按配置尝试从 CookieCloud 恢复 | 按配置尝试从 CookieCloud 恢复 |
+| 「测试连接」 | 单独读取并解密云端数据，记录匹配条数 | 同 V2。连接成功不代表企微登录有效 |
+
+在「CookieCloud」中可分别查看本地保活、云端核验和连接测试。云端 Cookie 失效时，本地扫码登录有效就可以继续使用。如果本地也已失效，可在「登录管理」扫码，或更新浏览器上传到 CookieCloud 的企微 Cookie，再点「立即同步」。网络超时、权限错误和无法识别的响应会单独报告。
+
 - 默认先验证本地会话。服务端正常返回的 Cookie 会保留路径、域、过期时间、Secure、HttpOnly 和 SameSite 等属性。网络异常和接口变化会单独记录。保活失败时不会据此直接判定登录已过期。
 - 默认复用 MP 全局 CookieCloud 的主机、UUID、密码和本地服务设置。本地服务从 MP 的 CookieCloud 目录读取加密导出文件。独立配置填写服务根地址、用户 UUID 和加密密码。远程地址形如 `https://host/cookiecloud`，插件自行追加 `/get/{UUID}`，密码只用于本地解密。
 - 支持 CryptoJS legacy 和 `aes-128-cbc-fixed`。插件筛选适用于企微管理后台的 Cookie，在独立会话中核验登录和企业 ID。有效的本地会话优先。连接测试仅验证下载和解密。扫码、手机确认和短信验证期间暂停替换会话。
@@ -134,7 +144,7 @@ python -m playwright install chromium
 | `/wxcode` | `/验证码` | 单发查询验证状态，后接空格和 6 位短信验证码直接提交 |
 | `/wxstatus` | `/状态` | 查询登录、IP、应用和同步信息 |
 | `/wxip` | `/更新IP` | 立即获取最新公网 IPv4 并检查选中应用 |
-| `/wxsync` | `/同步` | 同步 CookieCloud，保留有效的本地登录 |
+| `/wxsync` | `/同步` | 与「立即同步」相同。V2 先验本地，V3 单独核验云端并保留有效本地登录 |
 | `/wxcheck` | `/检查` | 立即检查登录状态 |
 | `/wxcancel` | `/取消` | 取消本轮扫码或验证 |
 | `/wxtest` | `/测试` | 测试个人 PushPlus 通知 |
@@ -252,4 +262,4 @@ python scripts/package_release.py --target v3
 (cd release/v3 && sha256sum -c SHA256SUMS)
 ```
 
-V2 发布包在 `release/`，V3 在 `release/v3/`。V3 市场专用包文件名为 `wecomipguard_v2.0.1.zip`，根目录直接放插件文件。手动安装请用本地仓库包 `WeComIPGuard-v2.0.1.zip`。源码包附两代插件、Vue 源码、依赖锁文件、测试和打包脚本。详见 [更新记录](CHANGELOG.md)。
+V2 发布包在 `release/`，V3 在 `release/v3/`。V3 市场专用包文件名为 `wecomipguard_v2.0.2.zip`，根目录直接放插件文件。手动安装请用本地仓库包 `WeComIPGuard-v2.0.2.zip`。源码包附两代插件、Vue 源码、依赖锁文件、测试和打包脚本。详见 [更新记录](CHANGELOG.md)。

@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import requests
 from app.plugins.wecomipguard.cookie_manager import export_jar, new_session, normalize
 from app.plugins.wecomipguard.cookiecloud import CookieCloud
 from app.plugins.wecomipguard.models import (
@@ -12,10 +13,15 @@ from app.plugins.wecomipguard.models import (
     IdentityError,
     LoginExpired,
     NetworkError,
+    PermissionDenied,
     ProtocolError,
 )
+from app.plugins.wecomipguard.wecom import WeCom
+from conftest import TARGET
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from test_commands import event
+from test_wecom import reply
 
 COOKIES = [
     {
@@ -118,9 +124,14 @@ def test_failed_cloud_never_replaces_valid_local(rig, result, kind):
     g.login.check()
     old = g.login.client
     rig.cloud.data = result if isinstance(result, Exception) else rig.cookie(result)
-    with pytest.raises(kind):
-        g.login.sync()
-    assert g.login.client is old and old not in rig.peer.closed
+    if TARGET == "v2":
+        assert "未读取 CookieCloud" in g.login.sync()
+        assert not rig.cloud.count and g.login.valid
+        assert g.login.client is not old and old in rig.peer.closed
+    else:
+        with pytest.raises(kind):
+            g.login.sync()
+        assert g.login.client is old and old not in rig.peer.closed
     assert rig.store.read_session() == rig.cookie()
     assert not rig.peer.qrs
 
@@ -130,9 +141,15 @@ def test_good_cloud_never_replaces_healthy_local(rig):
     rig.cloud.data = rig.cookie("fresh")
     g = rig.build()
     g.login.check(startup=True)
-    assert rig.cloud.count == 1 and len(rig.peer.closed) == 1
     assert rig.store.read_session() == rig.cookie()
-    assert g.login.valid and rig.store.get("health")["cloud"] == "正常"
+    assert g.login.valid
+    if TARGET == "v2":
+        assert not rig.cloud.count and not rig.peer.closed
+        assert "cloud" not in rig.store.get("times")
+        assert g.status()["health"]["cloud_status"] == "待命，本地会话有效"
+    else:
+        assert rig.cloud.count == 1 and len(rig.peer.closed) == 1
+        assert rig.store.get("health")["cloud"] == "正常"
 
 
 def test_cloud_before_browser_and_test_is_readonly(rig):
@@ -152,3 +169,167 @@ def test_cloud_offline_startup_still_allows_login(rig):
     g.login.check(startup=True)
     assert rig.peer.qrs == 1 and g.login.active
     assert rig.store.get("health")["cloud"] == "offline"
+
+
+def test_connection_test_does_not_clear_or_replace_cloud_validation(rig):
+    g = rig.build(auto_login=False)
+    rig.cloud.data = rig.cookie("bad")
+    with pytest.raises(LoginExpired, match="请扫码登录，或更新"):
+        g.login.sync()
+    failed = g.status()
+    assert "已失效" in failed["health"]["cloud"]
+    assert "cloud" in rig.store.get("incidents")
+    for data, expected in [(rig.cloud.data, "解密成功"), (NetworkError("offline"), "offline")]:
+        rig.clock.advance(5)
+        rig.cloud.data = data
+        g.submit("test_cloud")
+        rig.drain(g)
+        status = g.status()
+        assert expected in status["health"]["cloud_test"]
+        assert status["times"]["cloud_test"] > status["times"]["cloud"]
+        assert status["times"]["cloud"] == failed["times"]["cloud"]
+        assert status["health"]["cloud"] == failed["health"]["cloud"]
+        assert "请扫码" in status["health"]["cloud_status"]
+        assert "cloud" in rig.store.get("incidents")
+    rig.cloud.data = rig.cookie("fresh")
+    assert "恢复登录" in g.login.sync()
+    assert g.login.valid and "cloud" not in rig.store.get("incidents")
+    assert g.status()["health"]["cloud"] == "正常"
+
+
+def test_sync_policy_after_scan_and_non_overlapping_timer(rig):
+    rig.store.status("cloud", "未确认企微应用列表接口状态")
+    previous = rig.store.get("times")["cloud"]
+    rig.cloud.data = rig.cookie("bad")
+    g = rig.build(cc_minutes=1, auto_sync=False)
+    g.login.start()
+    rig.peer.polls = ["complete"]
+    rig.drain(g, 2)
+    g.start(threaded=False)
+    rig.drain(g)
+    rig.drain(g, 60)
+    assert g.command(event("/wxsync"))
+    rig.drain(g)
+    status = g.status()
+    assert status["cookie_source"] == "扫码登录" and status["login"]["valid"]
+    assert rig.store.read_session() == rig.cookie("scan")
+    assert "未确认" not in status["health"]["cloud_status"] + g._brief()
+    if TARGET == "v2":
+        assert not rig.cloud.count and status["times"]["cloud"] == previous
+        assert "未读取 CookieCloud" in rig.logs.wechat[-1][2]
+        assert "待命" in g._brief()
+    else:
+        assert rig.cloud.count == 3 and status["times"]["cloud"] > previous
+        assert "本地扫码登录有效，不影响功能使用" in rig.logs.wechat[-1][2]
+        assert "不影响功能使用" in g._brief()
+
+
+@pytest.mark.parametrize("trigger", ["manual", "startup", "keepalive", "periodic"])
+def test_expired_local_cookie_adopts_healthy_cloud_only_once(rig, trigger):
+    rig.local("bad")
+    rig.cloud.data = rig.cookie("fresh")
+    g = rig.build(auto_sync=False)
+    if trigger in ("manual", "periodic"):
+        g.login.sync(automatic=trigger == "periodic")
+    else:
+        g.login.check(startup=trigger == "startup")
+    assert rig.cloud.count == 1 and g.login.valid
+    assert rig.store.get("cookie_source") == "CookieCloud"
+    assert rig.store.read_session() == rig.cookie("fresh")
+    assert not rig.peer.qrs
+
+
+@pytest.mark.parametrize(
+    "error", [NetworkError("timeout"), PermissionDenied("权限"), ProtocolError("异常")]
+)
+def test_uncertain_sync_keeps_login_and_reports_the_checked_source(rig, error):
+    rig.local()
+    rig.cloud.data = rig.cookie("fresh")
+    g = rig.build()
+    g.login.check()
+    old = g.login.client
+    rig.peer.error = error
+    with pytest.raises(type(error)):
+        g.login.sync()
+    assert g.login.client is old and g.login.valid
+    assert not rig.peer.qrs
+    health = g.status()["health"]
+    if TARGET == "v2":
+        assert not rig.cloud.count and health["keepalive"] == str(error)
+        assert "待复核" in health["cloud_status"]
+    else:
+        assert rig.cloud.count == 1 and health["keepalive"] == "正常"
+        assert health["cloud_status"] == str(error)
+    assert "已失效" not in health["cloud_status"]
+
+
+def test_connection_test_is_not_a_login_check_even_on_first_run(rig):
+    rig.cloud.data = rig.cookie("bad")
+    g = rig.build()
+    assert "连接与解密成功" in g.login.sync(test=True)
+    status = g.status()
+    assert "cloud" not in status["times"] and "cloud" not in status["health"]
+    assert status["health"]["cloud_status"] == "待检查"
+    assert not rig.peer.sessions and not g.login.valid
+
+
+def test_delayed_sync_observes_new_scan_and_host_policy(rig):
+    rig.cloud.data = NetworkError("timeout")
+    g = rig.build(auto_sync=False)
+    g.submit("sync")
+    rig.drain(g)
+    assert g.scheduler.queued("retry_sync") and rig.cloud.count == 1
+    g.login.start()
+    rig.peer.polls = ["complete"]
+    rig.drain(g, 2)
+    rig.cloud.data = rig.cookie("cloud")
+    rig.drain(g, 30)
+    assert rig.cloud.count == (1 if TARGET == "v2" else 2)
+    assert g.login.valid and rig.store.read_session() == rig.cookie("scan")
+
+
+def test_logout_cancels_pending_manual_cloud_retry(rig):
+    rig.cloud.data = NetworkError("timeout")
+    g = rig.build()
+    g.submit("sync")
+    rig.drain(g)
+    assert g.scheduler.queued("retry_sync")
+    g.submit("logout")
+    rig.drain(g)
+    rig.cloud.data = rig.cookie("fresh")
+    rig.drain(g, 60)
+    assert rig.cloud.count == 1 and rig.store.get("paused")
+    assert not g.login.valid and not rig.store.read_session()
+
+
+def test_real_post_rejection_and_get_404_apply_to_the_right_session(rig, monkeypatch):
+    # The report from a working scanned login with an expired browser export.
+    g = rig.build(auto_sync=False, auto_login=False, browser_check=False)
+    g.login.start()
+    rig.peer.polls = ["complete"]
+    rig.drain(g, 2)
+    g.login.factory = WeCom
+    rig.cloud.data = rig.cookie("cloud")
+    calls = []
+
+    def respond(session, method, url, **kwargs):
+        assert url.endswith("/getCorpApplication")
+        who = session.cookies.get("wwrtx.sid")
+        calls.append((who, method))
+        if who == "scan" and TARGET == "v2" and len(calls) == 1:
+            return reply('{"errCode":0,"data":{"corp_id":"ww-corp","apps":[]}}')
+        return reply('{"errCode":-3}') if method == "POST" else reply("<html>404</html>", 404)
+
+    monkeypatch.setattr(requests.Session, "request", respond)
+    if TARGET == "v2":
+        assert "未读取" in g.login.sync()
+        assert calls == [("scan", "POST")] and not rig.cloud.count
+    else:
+        with pytest.raises(LoginExpired, match="不影响功能使用"):
+            g.login.sync()
+        assert calls == [("cloud", "POST"), ("cloud", "GET")]
+    assert g.login.valid and rig.store.get("cookie_source") == "扫码登录"
+    g.login.check()
+    assert not g.login.valid
+    assert calls[-4:] == [("scan", "POST"), ("scan", "GET"), ("cloud", "POST"), ("cloud", "GET")]
+    assert "请扫码登录，或更新" in g.status()["health"]["cloud_status"]

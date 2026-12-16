@@ -36,7 +36,7 @@ class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = "维护多应用可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 和企微指令。"
     plugin_icon = "Wecom_A.png"
-    plugin_version = "1.0.5"
+    plugin_version = "1.0.6"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"

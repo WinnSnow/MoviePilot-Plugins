@@ -73,6 +73,14 @@ class AdminRejected(ProtocolError):
     """A nonzero response code, never the remote message or response body."""
 
 
+class LoginRejected(LoginExpired):
+    """The management API explicitly rejected the session in a JSON response."""
+
+
+class EndpointUnavailable(ProtocolError):
+    """This route or HTTP method is unavailable (404/405)."""
+
+
 def envelope(payload: dict) -> bool:
     """Find explicit error signals before using data-only replies."""
     positive = False
@@ -89,7 +97,7 @@ def envelope(payload: dict) -> bool:
                 numeric = bool(re.fullmatch(r"-?[0-9]{1,10}", code))
                 detail = f"（{key}={code}）" if numeric else ""
                 if code in {"-3", "401", "42001", "40014", "NOT_LOGIN", "LOGIN_REQUIRED"}:
-                    raise LoginExpired(f"管理后台登录已过期{detail}")
+                    raise LoginRejected(f"管理后台登录已过期{detail}")
                 if code in {"403", "48002", "60011", "60020", "NO_PERMISSION"}:
                     if code == "60020":
                         raise PermissionDenied("企微拒绝当前出口（60020）")
@@ -267,6 +275,8 @@ class WeCom:
             raise LoginExpired("企微要求登录")
         if status == 403:
             raise PermissionDenied("请检查管理权限或访问限制")
+        if status in (404, 405):
+            raise EndpointUnavailable(f"企微接口异常，HTTP {status}")
         if status in (408, 429) or status >= 500:
             raise NetworkError(f"企微暂时不可用，HTTP {status}")
         if status >= 400 or len(response.content) > 8 * 1024 * 1024:
@@ -302,8 +312,12 @@ class WeCom:
             except (LoginExpired, ProtocolError) as exc:
                 failures.append(exc)
         else:
-            if all(isinstance(exc, LoginExpired) for exc in failures):
-                raise failures[0]
+            primary, fallback = failures
+            # A missing GET route carries no evidence against a POST login error.
+            if all(isinstance(exc, LoginExpired) for exc in failures) or (
+                isinstance(primary, LoginRejected) and isinstance(fallback, EndpointUnavailable)
+            ):
+                raise primary
             raise ProtocolError("未确认企微应用列表接口状态")
         if not identity.corp_id:
             info = self._json("POST", "/contacts/party/cache")

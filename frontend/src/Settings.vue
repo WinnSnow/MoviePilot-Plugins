@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { numeric, stamp, unique, type Api, type AppInfo, type Config, type Status, type Tab } from './types'
 import Icon from './Icon.vue'
+import CloudStatus from './CloudStatus.vue'
 import IpSources from './IpSources.vue'
 import { codeCommand, statusCommand, v3 } from './target'
 
@@ -136,8 +137,9 @@ function save() {
               <label class="wg-field">加密密码<input v-model="model.cc_password" type="password" autocomplete="new-password"/></label>
             </div>
           </template>
-          <label class="wg-row wg-switch">启动时检查<input type="checkbox" role="switch" v-model="model.cc_startup"/></label>
+          <label class="wg-row wg-switch">{{ v3 ? '启动时检查' : '启动时本地无有效会话则尝试恢复' }}<input type="checkbox" role="switch" v-model="model.cc_startup"/></label>
           <label class="wg-row wg-switch">登录失效后立即同步<input type="checkbox" role="switch" v-model="model.cc_on_expiry"/></label>
+          <CloudStatus :status="status"/>
           <div class="wg-buttons">
             <button type="button" :disabled="!cloudReady" @click="emit('action','test_cloud')">测试已保存配置</button>
             <button type="button" :disabled="!cloudReady" @click="emit('action','sync')">立即同步</button>

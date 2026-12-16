@@ -14,6 +14,8 @@ HOST_MODULES = {"__init__.py", "browser.py"}
 # V3 wraps the shared gate with bilingual command registration.
 SHARED_NAMES = {"commands.py": "command_core.py"}
 SDK_EDITS = {
+    # Keep V3's existing independent cloud checks, including manual /同步.
+    "login.py": [("LOCAL_FIRST = True", "LOCAL_FIRST = False")],
     "verification.py": [
         ("「/wxcode 6位验证码」", "「/wxcode 6位验证码」或「/验证码 6位验证码」"),
     ],

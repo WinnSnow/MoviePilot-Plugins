@@ -21,7 +21,7 @@ def test_default_model_and_market():
     plugin = WeComIPGuard()
     manifest = Path(__file__).parents[1] / f"package.{TARGET}.json"
     entry = json.loads(manifest.read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.5", "v3": "2.0.1"}[TARGET]
+    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.6", "v3": "2.0.2"}[TARGET]
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []
@@ -208,8 +208,9 @@ def test_24h_virtual_periods_and_overlap(rig):
         assert g.scheduler.status()["jobs"] == 1
     assert len(rig.peer.posts) == 2
     assert rig.peer.ip_checks == 289
-    assert rig.cloud.count == 49
-    assert len(rig.peer.sessions) == 145 + 49
+    expected_cloud = 0 if TARGET == "v2" else 49
+    assert rig.cloud.count == expected_cloud
+    assert len(rig.peer.sessions) == 145 + expected_cloud
     assert len(rig.peer.closed) == len(rig.peer.sessions) - 1
     assert len(rig.logs.push) == 2
     g.stop()
