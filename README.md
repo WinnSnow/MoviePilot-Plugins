@@ -1,12 +1,17 @@
-# 企微可信IP守护 · WeComIPGuard 1.0.5
+# 企微可信IP守护 · WeComIPGuard
 
-MoviePilot V2 插件，面向单企业、多应用、动态公网 IPv4 的内网或 VPN 部署。插件通过企微管理后台维护可信 IP。它保留固定地址和其他服务器的地址，只替换自己添加并回读确认的地址。
+支持 MoviePilot V2 和 V3，面向单企业、多应用、动态公网 IPv4 的内网或 VPN 部署。插件通过企微管理后台维护可信 IP。它保留固定地址和其他服务器的地址，只替换自己添加并回读确认的地址。
+
+| MoviePilot | 插件版本 | 本地仓库下载 | 说明 |
+|---|---|---|---|
+| V3，3.0.0 至 3.x | **2.0.0** | [V3 安装包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/download/WeComIPGuard_v2.0.0/WeComIPGuard-v2.0.0.zip) | [升级、格式与验收](docs/V3.md) |
+| V2，2.12.0 至 2.x | 1.0.5 | [V2 安装包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/download/v1.0.5/WeComIPGuard-v1.0.5.zip) | [V2 验收报告](docs/ACCEPTANCE.md) |
 
 **首次使用建议先留空应用列表**。启用后完成登录，核对企业，再选择应用。保存已选应用会重新加载插件，并立即启动巡检和同步。首次运行已有的 IP 会保留，插件不会将其记为自己添加的地址。
 
 ## 安装
 
-需要支持 Vue 联邦组件的 MoviePilot V2。市场索引声明版本下限为 2.12.0，Python 需要 3.11 或更新版本。该下限为兼容性目标。已核对的宿主接口、实际测试环境和待联调项目见 [验收报告](docs/ACCEPTANCE.md)。
+两个版本共用同一市场地址。V3 使用 MoviePilot 的 Python 3.14 环境与浏览器服务，V2 需要 Python 3.11 或更新版本。安装包已包含编译好的页面。
 
 ### 从 GitHub 安装
 
@@ -16,7 +21,9 @@ MoviePilot V2 插件，面向单企业、多应用、动态公网 IPv4 的内网
 https://github.com/WinnSnow/MoviePilot-Plugins
 ```
 
-保存并刷新插件市场，搜索 **企微可信IP守护**，确认插件 ID 为 `WeComIPGuard` 后安装。市场从 `main` 分支读取 [V2 索引](./package.v2.json) 和 [插件目录](./plugins.v2/wecomipguard/)。前端已编译，可直接使用。
+保存并刷新市场，搜索 **企微可信IP守护**，确认作者 **WinnSnow**、来源 `WinnSnow/MoviePilot-Plugins`。V3 应显示 **2.0.0**，V2 应显示 **1.0.5**。宿主分别使用 [V3 索引](./package.v3.json) 或 [V2 索引](./package.v2.json)。
+
+**从 V2 升到 V3** 时，先停用旧插件并备份插件配置和整个 `/config/plugins/WeComIPGuard/` 目录。安装 V3 版后核对原配置、企微连接和企业 ID，再启用。其他仓库也有同 ID 插件，安装前请确认来源，避免覆盖另一实现的配置。详见 [V3 迁移步骤](docs/V3.md)。
 
 首次测试时先留空应用列表。进入「插件配置 → 高级设置 → 仅检测 IP」核对出口。确认登录企业和公网出口后，再选择一个测试应用保存。**启用插件并保存选中的应用会立即检查并按需写入可信 IP。**
 
@@ -35,7 +42,7 @@ https://github.com/WinnSnow/MoviePilot-Plugins
 
 ### 使用本地仓库
 
-1. 将 `WeComIPGuard-v1.0.5.zip` 解压到一个目录。也可以直接使用本项目根目录。目录下应当同时存在 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。
+1. 解压上表中对应的安装包。V3 仓库根目录包含 `package.v3.json` 和 `plugins.v3/wecomipguard/__init__.py`。V2 对应 `package.v2.json` 和 `plugins.v2/wecomipguard/__init__.py`。也可以直接使用本项目根目录。
 2. 将**仓库根目录**加入 MoviePilot 的 `PLUGIN_LOCAL_REPO_PATHS`。已有其他路径时用英文逗号分隔。使用容器时填写容器内路径，源仓库与 MP 运行目录分开。
 3. 重启 MP，在插件市场查找「企微可信IP守护」并安装。打开插件配置，检查企业 ID、CookieCloud、通知和应用选择，最后启用并保存。
 
@@ -50,11 +57,11 @@ services:
       PLUGIN_LOCAL_REPO_PATHS: /plugin-repos/wxcode
 ```
 
-### 使用插件市场仓库或本地代码
+### 依赖与浏览器
 
-- 可将本项目的索引和 `plugins.v2` 一起放入自己的 MoviePilot 插件仓库，按宿主的市场配置添加仓库并安装。
-- 开发或更新已登记的插件时，将 `plugins.v2/wecomipguard/` 整个目录放到 MP 运行目录的 `app/plugins/wecomipguard/`。MP 按已安装 ID 加载插件。首次安装请使用插件市场完成登记。
-- 已内置编译后的 Vue 页面，安装无需 Node.js。宿主未自动安装依赖时，在 MP 使用的 Python 环境执行以下命令。
+**V3** 使用宿主提供的依赖和浏览器。启用「浏览器复核」后插件按需申请浏览器，完成后释放。旧版的 Chromium 路径字段保留在配置中，V3 忽略该路径。
+
+**仅 V2** 在宿主未自动安装依赖时，可在 MP 使用的 Python 环境执行以下命令。
 
 ```bash
 python -m pip install -r plugins.v2/wecomipguard/requirements.txt
@@ -85,7 +92,7 @@ python -m playwright install chromium
 
 ### 配置并测试收发
 
-1. 在 MP 的通知渠道中确认已启用企微**自建应用**，回调能接收文字命令，发信人位于应用可见范围内。插件复用该渠道的企业 ID、AgentID 和应用 Secret。使用官方 `qyapi.weixin.qq.com` 直连，忽略环境代理和渠道自定义代理。
+1. 在 MP 中启用企微**自建应用**，回调能接收文字命令，发信人位于应用可见范围内。V3 还需开启该连接的**交互**并允许对应用户执行指令。插件复用该渠道的企业 ID、AgentID 和应用 Secret。使用官方 `qyapi.weixin.qq.com` 直连，忽略环境代理和渠道自定义代理。
 2. 在「插件配置 → 通知设置」选择**企微消息来源**并填写**管理员 UserID**。来源取 MP 日志「收到来自 … 的微信消息」中的渠道名称，UserID 取同一条消息的 `userid`。若 MP 渠道指定了管理员，该用户也须在其中。下拉列表仅包含名称唯一、已启用的自建应用渠道。取不到可选项时仍支持手填。
 3. 打开个人 PushPlus，核对接收账号。保存后在应用里发送 `/wxstatus`，应由原应用向发起人返回登录状态、脱敏公网 IP、待同步数量与 CookieCloud 状态。再发送 `/wxtest`，核对 PushPlus 测试消息和企微的测试结果。
 4. 在「插件详情 → 通知设置」查看企微接口回执与最近指令回复。点「查看企微记录」核对执行结果。接口接受消息后，还需在手机上确认实际收件。
@@ -209,9 +216,9 @@ MoviePilot 的插件日志中可搜索 `wecomipguard` 或 `企微可信IP守护`
 
 | 现象 | 建议检查 |
 |---|---|
-| 市场找不到插件 | 确认仓库路径在容器内可读、层级正确，核对 V2 版本、市场过滤和宿主权限 |
+| 市场找不到插件 | 确认仓库路径在容器内可读、层级正确，核对宿主版本、市场来源、过滤和权限 |
 | 页面无法加载或提示权限不足 | 以启用的超级管理员访问，检查 `dist/assets/remoteEntry.js` 及其 JS、CSS 分块是否一起安装，刷新宿主前端缓存 |
-| 浏览器复核超时 | 核对可执行文件、运行用户、容器依赖、网络和企微页面布局，查看最近保活结果 |
+| 浏览器复核超时 | V3 检查宿主浏览器和排队情况，V2 检查 Chromium 路径。核对网络、容器依赖和企微页面布局 |
 | 企微未提供企业 ID | 核对扫码企业、管理权限及后台实际响应。插件会暂停写入，避免跨企业更新 |
 | 未读取到白名单 | 确认应用已开启 API、账户拥有权限且应用 ID 正确，必要时启用浏览器只读复核 |
 | 推送只有文字 | 检查个人 Token、余额、图片可访问性和客户端显示。可在内网或 VPN 中打开详情页扫码 |
@@ -221,7 +228,7 @@ MoviePilot 的插件日志中可搜索 `wecomipguard` 或 `企微可信IP守护`
 
 ## 开发与验证
 
-在仓库根目录使用 Python 虚拟环境和 Node.js 22。需要浏览器测试时安装 Chromium 或把环境变量 `WXG_CHROMIUM` 指向本机可执行文件。测试不需要企微、PushPlus 或 CookieCloud 的真实凭据。
+在仓库根目录使用 Python 虚拟环境和 Node.js 22。验证 V3 时选用 Python 3.14。浏览器测试需安装 Chromium 或把环境变量 `WXG_CHROMIUM` 指向本机可执行文件。测试使用模拟数据。
 
 ```bash
 python -m venv .venv
@@ -229,11 +236,16 @@ python -m venv .venv
 python -m pip install -r requirements-dev.txt
 python -m playwright install chromium
 npm ci --prefix frontend
+python scripts/sync_v3.py --check
 npm run build --prefix frontend
-ruff check plugins.v2 tests scripts
-pytest -q --cov=wecomipguard --cov-report=term-missing
+npm run build:v3 --prefix frontend
+ruff check plugins.v2 plugins.v3 tests scripts
+WXG_TARGET=v2 pytest -q
+WXG_TARGET=v3 pytest -q
 python scripts/package_release.py
+python scripts/package_release.py --target v3
 (cd release && sha256sum -c SHA256SUMS)
+(cd release/v3 && sha256sum -c SHA256SUMS)
 ```
 
-发布包在 `release/`。安装包包含本地仓库和编译后的页面，源码包另含 Vue 源码、依赖锁文件、测试与打包脚本。详见 [更新记录](CHANGELOG.md) 和 [本地验收及实机联调清单](docs/ACCEPTANCE.md)。
+V2 发布包在 `release/`，V3 在 `release/v3/`。V3 市场专用包文件名为 `wecomipguard_v2.0.0.zip`，根目录直接放插件文件。手动安装请用上表的本地仓库包。源码包附两代插件、Vue 源码、依赖锁文件、测试和打包脚本。详见 [更新记录](CHANGELOG.md)。

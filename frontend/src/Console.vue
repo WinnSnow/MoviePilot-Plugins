@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { version } from '../package.json'
+import { version } from './target'
 import Icon from './Icon.vue'
 import IpActivity from './IpActivity.vue'
 import Settings from './Settings.vue'

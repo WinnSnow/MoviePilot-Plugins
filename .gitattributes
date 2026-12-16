@@ -4,3 +4,4 @@
 *.ts text eol=lf
 *.png binary
 plugins.v2/*/dist/** linguist-generated=true -whitespace
+plugins.v3/*/dist/** linguist-generated=true -whitespace

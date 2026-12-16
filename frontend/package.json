@@ -5,6 +5,7 @@
   "version": "1.0.5",
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",
+    "build:v3": "vue-tsc --noEmit && vite build --mode v3",
     "dev": "vite build --watch"
   },
   "dependencies": {

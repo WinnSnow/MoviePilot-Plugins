@@ -1,6 +1,5 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["plugins.v2"]
 addopts = "-ra"
 
 [tool.ruff]

@@ -1,0 +1,15 @@
+# 企微可信IP守护 2.0.0 · MoviePilot V3
+
+维护同一家企业下多个自建应用的可信 IPv4。保留其他服务器和管理员添加的地址，只替换本插件添加并回读确认的动态 IP。支持 CookieCloud 恢复、扫码登录、短信验证、PushPlus 提醒和企微应用指令。
+
+## 快速使用
+
+1. 在 V3 插件市场添加 `https://github.com/WinnSnow/MoviePilot-Plugins`，选择作者 **WinnSnow** 的 **企微可信IP守护**。从本仓库 V2 升级前，备份配置和整个 `/config/plugins/WeComIPGuard/` 目录，停用旧实例。
+2. 在 MP 开启企业微信自建应用的交互，允许对应用户执行指令。在插件「通知设置」选择同名连接，填写管理员个人 UserID。默认只有主实例接收企微指令。
+3. 首次先留空管理应用列表，进入「高级设置 → 仅检测 IP」核对出口。在插件配置里启用并保存，向企微应用发送 `/wxstatus` 查看状态。
+4. 需要登录时发送 `/wxlogin`，扫码并确认。企业微信要求短信验证时，由登录发起人在原应用发送 `/wxcode 123456` 或 `/wxcode + 123456`，用收到的六位数字替换示例，保留开头的零。单发 `/wxcode` 可查进度。也可在「登录管理」输入验证码。
+5. 核对企业身份和出口 IP 后，在「应用管理」选择应用并保存。插件会立即检查并按需同步可信 IP，可展开应用查看写入前快照和回读结果。
+
+V3 使用宿主管理的浏览器。若企微应用因可信 IP 失效暂时发不出二维码，可在插件「登录管理」扫码，或使用已配置的个人 PushPlus 提醒。
+
+[完整说明](https://github.com/WinnSnow/MoviePilot-Plugins#readme) · [V3 升级和验收](https://github.com/WinnSnow/MoviePilot-Plugins/blob/main/docs/V3.md)

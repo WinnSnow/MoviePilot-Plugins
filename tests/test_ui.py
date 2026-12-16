@@ -6,13 +6,14 @@ from threading import Event
 from urllib.parse import urlsplit
 
 import pytest
+from app.plugins.wecomipguard import WeComIPGuard, ip_manager
+from app.plugins.wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, ProtocolError
+from conftest import PLUGINS, TARGET
 from fastapi import Response
 from playwright.sync_api import sync_playwright
-from wecomipguard import WeComIPGuard, ip_manager
-from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, ProtocolError
 
 ROOT = Path(__file__).parents[1]
-ASSETS = ROOT / "plugins.v2/wecomipguard/dist/assets"
+ASSETS = PLUGINS / "wecomipguard/dist/assets"
 VUE = ROOT / "frontend/node_modules/vue/dist/vue.esm-browser.prod.js"
 HOST = """<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
@@ -119,6 +120,7 @@ def test_federated_components(rig, ui):
     rig.drain(g)
     page.evaluate("mount('Page')")
     page.get_by_text("8.***.***.8", exact=True).wait_for()
+    page.get_by_text("· v" + plugin.plugin_version, exact=False).wait_for()
     page.wait_for_function(
         "getComputedStyle(document.querySelector('.wxg')).containerType === 'inline-size'"
     )
@@ -152,6 +154,12 @@ def test_federated_components(rig, ui):
             tab.click()
             assert page.locator(".wg-body").evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
     page.evaluate("initial=>mount('Config', initial)", g.config.model())
+    page.get_by_role("button", name="登录管理", exact=True).click()
+    if TARGET == "v3":
+        page.get_by_text("由 MoviePilot V3 管理浏览器", exact=False).wait_for()
+        assert not page.get_by_label("Chromium 可执行文件路径").count()
+    else:
+        page.get_by_label("Chromium 可执行文件路径").wait_for()
     page.get_by_role("button", name="应用管理", exact=True).click()
     page.locator(".wg-choice input").first.uncheck()
     page.get_by_role("button", name="通知设置", exact=True).click()
@@ -271,8 +279,8 @@ def test_sync_button_progress_result_logs_and_error(rig, ui):
 
 
 def test_application_receipts_on_phone(rig, ui):
+    from app.plugins.wecomipguard.delivery import DeliveryError
     from test_commands import event
-    from wecomipguard.delivery import DeliveryError
 
     def blocked(*args):
         raise DeliveryError("可信 IP 失效（60020）", 60020)
@@ -311,7 +319,8 @@ def test_select_named_wechat_channel_and_correct_invalid_old_value(ui, rig):
     picker = page.get_by_label("企微消息来源")
     page.get_by_text("原来源与 MP 渠道名称不匹配", exact=False).wait_for()
     assert picker.input_value() == "企业微信"
-    assert picker.locator("option:checked").is_disabled()
+    # Some Playwright versions retarget is_disabled() to the enclosing labelled select.
+    assert picker.locator("option:checked").evaluate("el => el.disabled && el.matches(':disabled')")
     picker.evaluate("element => element.scrollIntoView({block:'center'})")
     screenshot(page, "channel")
     picker.select_option("单测应用")

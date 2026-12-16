@@ -4,11 +4,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives import padding
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from wecomipguard.cookie_manager import export_jar, new_session, normalize
-from wecomipguard.cookiecloud import CookieCloud
-from wecomipguard.models import (
+from app.plugins.wecomipguard.cookie_manager import export_jar, new_session, normalize
+from app.plugins.wecomipguard.cookiecloud import CookieCloud
+from app.plugins.wecomipguard.models import (
     Config,
     ConfigError,
     IdentityError,
@@ -16,6 +14,8 @@ from wecomipguard.models import (
     NetworkError,
     ProtocolError,
 )
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 COOKIES = [
     {

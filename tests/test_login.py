@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from wecomipguard.models import (
+from app.plugins.wecomipguard.models import (
     IdentityError,
     LoginExpired,
     LoginState,
@@ -9,7 +9,7 @@ from wecomipguard.models import (
     PermissionDenied,
     ProtocolError,
 )
-from wecomipguard.verification import InvalidVerification
+from app.plugins.wecomipguard.verification import InvalidVerification
 
 
 def test_restart_and_cookie_encryption(rig):

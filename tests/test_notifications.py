@@ -1,8 +1,8 @@
 import pytest
 import requests
-from wecomipguard.models import Config, NetworkError, ProtocolError
-from wecomipguard.pushplus import SEND, Notifications, PushPlus, resolve_token
-from wecomipguard.wecom import QR, QR_PATH
+from app.plugins.wecomipguard.models import Config, NetworkError, ProtocolError
+from app.plugins.wecomipguard.pushplus import SEND, Notifications, PushPlus, resolve_token
+from app.plugins.wecomipguard.wecom import QR, QR_PATH
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(20)
 IMAGE = QR("key", QR_PATH + "?qrcode_key=key&login_type=login_admin", PNG)

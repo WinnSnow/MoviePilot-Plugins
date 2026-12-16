@@ -9,14 +9,21 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
-from app.schemas.types import MessageChannel
+from app.plugins.wecomipguard import WeComIPGuard
+from app.plugins.wecomipguard.cookiecloud import CookieCloud
+from app.plugins.wecomipguard.guard import Guard
+from app.plugins.wecomipguard.models import (
+    IP_SOURCES,
+    LEGACY_IP_SOURCES,
+    Config,
+    LoginState,
+    migrate_ip_sources,
+)
+from app.plugins.wecomipguard.pushplus import Notifications, PushPlus
+from conftest import SERVICE_MODULE
+from conftest import Channel as MessageChannel
 from fastapi import Response
 from test_cookiecloud import encrypted_document
-from wecomipguard import WeComIPGuard
-from wecomipguard.cookiecloud import CookieCloud
-from wecomipguard.guard import Guard
-from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, Config, LoginState, migrate_ip_sources
-from wecomipguard.pushplus import Notifications, PushPlus
 
 ORIGINAL_SEND = requests.adapters.HTTPAdapter.send
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)
@@ -465,7 +472,7 @@ def application_plugin(rig, tmp_path, local_peers, monkeypatch):
         SimpleNamespace(name="单测应用", enabled=True, type="wechat", config=config),
     ]
     service = SimpleNamespace(get_notification_configs=lambda: channels)
-    monkeypatch.setitem(sys.modules, "app.helper.service", SimpleNamespace(ServiceConfigHelper=service))
+    monkeypatch.setitem(sys.modules, SERVICE_MODULE, SimpleNamespace(ServiceConfigHelper=service))
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.setattr(Guard, "start", lambda self: None)

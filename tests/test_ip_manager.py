@@ -1,7 +1,7 @@
 import pytest
 import requests
-from wecomipguard import ip_manager
-from wecomipguard.ip_manager import (
+from app.plugins.wecomipguard import ip_manager
+from app.plugins.wecomipguard.ip_manager import (
     UnknownWhitelist,
     detect,
     diagnose,
@@ -10,7 +10,13 @@ from wecomipguard.ip_manager import (
     public_ipv4,
     whitelist,
 )
-from wecomipguard.models import IP_SOURCES, Cancelled, NetworkError, PermissionDenied, ProtocolError
+from app.plugins.wecomipguard.models import (
+    IP_SOURCES,
+    Cancelled,
+    NetworkError,
+    PermissionDenied,
+    ProtocolError,
+)
 
 
 @pytest.mark.parametrize(

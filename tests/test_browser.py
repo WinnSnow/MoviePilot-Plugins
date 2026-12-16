@@ -1,12 +1,14 @@
 """Chromium fallback test with all page resources fulfilled in-process."""
 
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from app.plugins.wecomipguard.browser import inspect_page
+from app.plugins.wecomipguard.models import Cancelled, Config, LoginExpired, ProtocolError
+from conftest import TARGET
 from playwright.sync_api import Browser, BrowserContext, sync_playwright
-from wecomipguard.browser import inspect_page
-from wecomipguard.models import Cancelled, Config, LoginExpired, ProtocolError
 
 
 def test_actual_browser_release_and_readonly(monkeypatch, rig):
@@ -22,6 +24,23 @@ def test_actual_browser_release_and_readonly(monkeypatch, rig):
     closed = []
     pages = []
     observed = []
+
+    if TARGET == "v3":
+        from app.sdk import browser
+
+        @contextmanager
+        def managed(*, headless, cancelled, queue_timeout, **options):
+            assert headless and not cancelled() and queue_timeout == config.timeout
+            assert options == {"locale": "zh-CN", "service_workers": "block"}
+            with sync_playwright() as pw:
+                instance = pw.chromium.launch(headless=headless, executable_path=path)
+                try:
+                    with instance.new_context(**options) as context:
+                        yield context
+                finally:
+                    instance.close()
+
+        monkeypatch.setattr(browser, "browser_context", managed, raising=False)
 
     def intercept(context):
         page = new_page(context)
@@ -59,5 +78,5 @@ def test_actual_browser_release_and_readonly(monkeypatch, rig):
         inspect_page(config, rig.cookie(), lambda: True)
     with pytest.raises(ProtocolError):
         inspect_page(config, rig.cookie(), lambda: False, "invalid")
-    assert closed == [True, True, True, True]
+    assert closed == [True] * (3 if TARGET == "v3" else 4)
     assert set(observed) == {"GET"}

@@ -1,8 +1,8 @@
 import pytest
 import requests
-from wecomipguard.cookie_manager import ADMIN
-from wecomipguard.ip_manager import UnknownWhitelist
-from wecomipguard.models import (
+from app.plugins.wecomipguard.cookie_manager import ADMIN
+from app.plugins.wecomipguard.ip_manager import UnknownWhitelist
+from app.plugins.wecomipguard.models import (
     Config,
     IdentityError,
     LoginExpired,
@@ -10,7 +10,7 @@ from wecomipguard.models import (
     PermissionDenied,
     ProtocolError,
 )
-from wecomipguard.wecom import QR, WeCom, catalog, envelope, extract_ips, parse_json
+from app.plugins.wecomipguard.wecom import QR, WeCom, catalog, envelope, extract_ips, parse_json
 
 APP_ID = "5629500000000001"
 CORP = "wwcorp"
@@ -179,7 +179,7 @@ def test_write_requires_read_and_acceptance(monkeypatch):
 
 
 def test_browser_fallback_only_for_unknown_schema(monkeypatch):
-    from wecomipguard import browser
+    from app.plugins.wecomipguard import browser
 
     client = WeCom(Config())
     inspected = []
@@ -198,7 +198,7 @@ def test_browser_fallback_only_for_unknown_schema(monkeypatch):
 
 
 def test_malformed_whitelist_never_falls_back_to_implicit_empty(monkeypatch):
-    from wecomipguard import browser
+    from app.plugins.wecomipguard import browser
 
     client = WeCom(Config())
     monkeypatch.setattr(browser, "inspect_page", lambda *args: pytest.fail("read was explicitly malformed"))

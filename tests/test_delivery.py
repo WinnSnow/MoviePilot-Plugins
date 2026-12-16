@@ -2,10 +2,10 @@
 
 import pytest
 import requests
+from app.plugins.wecomipguard.delivery import DeliveryError, WeComSender, check_receipt
+from app.plugins.wecomipguard.models import Config, LoginState, NetworkError, ProtocolError
+from app.plugins.wecomipguard.wecom import QR
 from test_commands import event
-from wecomipguard.delivery import DeliveryError, WeComSender, check_receipt
-from wecomipguard.models import Config, LoginState, NetworkError, ProtocolError
-from wecomipguard.wecom import QR
 
 
 def unavailable(*_):

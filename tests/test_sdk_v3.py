@@ -1,0 +1,228 @@
+"""V3-only host contracts. Run with WXG_TARGET=v3 in an independent interpreter."""
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from types import SimpleNamespace
+
+import pytest
+from app.plugins.wecomipguard import WeComIPGuard, ip_manager
+from app.plugins.wecomipguard.api_models import DiagnosticResult, StatusResult
+from app.plugins.wecomipguard.browser import open_page
+from app.plugins.wecomipguard.delivery import DeliveryError, channel_config, channel_names
+from app.plugins.wecomipguard.models import IP_SOURCES, Cancelled, Config, ConfigError, NetworkError
+from app.sdk import browser
+from conftest import PLUGINS, SERVICE_MODULE, Host
+from fastapi import Response
+from test_commands import event
+
+ROOT = PLUGINS.parent
+PLUGIN = PLUGINS / "wecomipguard"
+
+
+def test_native_marketplace_package():
+    previous = json.loads((ROOT / "package.v2.json").read_text())["WeComIPGuard"]
+    current = json.loads((ROOT / "package.v3.json").read_text())["WeComIPGuard"]
+    assert previous["v3"] is False
+    assert previous["system_version"] == ">=2.12.0,<3"
+    assert current["system_version"] == ">=3.0.0,<4"
+    assert current["release"] is True
+    assert next(iter(current["history"])) == "v" + current["version"]
+    assert current["version"] == WeComIPGuard.plugin_version
+    assert current["description"] == WeComIPGuard.plugin_desc
+    assert current["labels"] == WeComIPGuard.plugin_label
+    assert current["version"].split(".")[0] == str(int(previous["version"].split(".")[0]) + 1)
+    project = tomllib.loads((PLUGIN / "pyproject.toml").read_text())["project"]
+    assert project["name"] == "moviepilot-plugin-wecomipguard"
+    assert project["dynamic"] == ["version"] and "version" not in project
+    assert project["requires-python"] == ">=3.14"
+    assert not (PLUGIN / "requirements.txt").exists()
+    assert not any(path.is_symlink() for path in PLUGIN.rglob("*"))
+    subprocess.run([sys.executable, ROOT / "scripts/sync_v3.py", "--check"], check=True)
+
+
+def test_early_v3_host_base_class(monkeypatch):
+    class EarlyHost(Host):
+        pass
+
+    monkeypatch.delitem(sys.modules, "app.sdk.plugin")
+    monkeypatch.setattr(sys.modules["app.plugins"], "_PluginBase", EarlyHost, raising=False)
+    name = "app.plugins.wecomipguard"
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    plugin = module.WeComIPGuard()
+    assert isinstance(plugin, EarlyHost)
+    assert plugin.get_render_mode() == ("vue", "dist/assets")
+    assert len(plugin.get_command()) == 10
+
+
+def test_v2_upgrade_preserves_existing_state(tmp_path):
+    # Load V2 in another interpreter so both generations use the production import path.
+    write_v2 = """
+import json
+import sys
+from pathlib import Path
+from conftest import Config, Store, cookie
+
+directory = Path(sys.argv[1])
+store = Store(directory)
+store.set(corp_id="ww-corp", ip="8.8.8.8", cookie_source="本地")
+store.app("1000001", app_id="5629500000000001", owned="8.8.8.8", pending=False)
+store.record("IP", "已回读")
+store.save_session(cookie("v2-local"), "ww-corp")
+config = Config(corp_id="ww-corp", agent_ids=("1000001",), wechat_source="企微", admins=("tester",))
+print(json.dumps(config.model()))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", write_v2, str(tmp_path)],
+        cwd=ROOT / "tests",
+        env={**os.environ, "WXG_TARGET": "v2"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    original = json.loads(result.stdout)
+    before = {path: path.read_bytes() for path in tmp_path.iterdir()}
+    plugin = WeComIPGuard()
+    plugin.root = tmp_path
+    plugin.init_plugin(original)
+    try:
+        assert plugin._guard.config.model() == original
+        assert plugin._guard.store.read_session()[0]["value"] == "v2-local"
+        data = plugin.status(Response())
+        assert data["corp_id"] == "ww-corp" and data["history"][-1]["message"] == "已回读"
+        assert data["apps"]["1000001"]["owned"] == "8.8.8.8"
+        assert not data["pending"] and "v2-local" not in str(data)
+    finally:
+        plugin.close()
+    assert before == {path: path.read_bytes() for path in tmp_path.iterdir()}
+
+
+def test_clone_does_not_consume_original_command(rig):
+    class WeComIPGuardOffice(WeComIPGuard):
+        is_clone = True
+
+    primary, clone = WeComIPGuard(), WeComIPGuardOffice()
+    primary._guard, clone._guard = rig.build(), rig.build()
+    assert len(primary.get_command()) == 10 and not clone.get_command()
+    request = SimpleNamespace(event_data=event("/wxlogin"))
+    for instance in (clone, primary):
+        instance.command_action(request)
+        rig.drain(instance._guard)
+    assert rig.peer.qrs == 1
+    assert primary._guard.login.active and not clone._guard.login.active
+    assert len(clone.get_api()) == 4
+
+
+def test_v3_interactions_and_legacy_channels(monkeypatch):
+    def connection(name, **kwargs):
+        return SimpleNamespace(
+            name=name, enabled=True, type="wechat", config={"secret": "hidden"}, **kwargs
+        )
+
+    connections = [
+        connection("旧配置"),
+        connection("未设置", interaction_enabled=None),
+        connection("互动", notification_enabled=False, interaction_enabled=True),
+        connection("仅通知", notification_enabled=True, interaction_enabled=False),
+        connection("同名", interaction_enabled=True),
+        connection("同名", interaction_enabled=False),
+    ]
+    service = SimpleNamespace(get_notification_configs=lambda: connections)
+    monkeypatch.setitem(sys.modules, SERVICE_MODULE, SimpleNamespace(ServiceConfigHelper=service))
+    assert channel_names() == ["旧配置", "未设置", "互动"]
+    assert WeComIPGuard().get_form()[1]["_wechat_sources"] == channel_names()
+    assert "hidden" not in str(WeComIPGuard().get_form())
+    assert channel_config("互动") == {"secret": "hidden"}
+    for source in ("仅通知", "同名"):
+        with pytest.raises(DeliveryError):
+            channel_config(source)
+
+
+def test_early_browser_lifecycle(monkeypatch, rig):
+    calls = []
+    context = SimpleNamespace(
+        close=lambda: calls.append("closed"),
+        set_default_timeout=lambda value: calls.append(value),
+        add_cookies=lambda value: calls.append(value[0]["value"]),
+        new_page=lambda: "page",
+    )
+
+    def launch(**kwargs):
+        assert kwargs == {"headless": True, "locale": "zh-CN", "service_workers": "block"}
+        calls.append("started")
+        return context
+
+    monkeypatch.setattr(browser, "launch_browser_context", launch, raising=False)
+    with open_page(Config(timeout=9, browser_path="/old/location"), rig.cookie(), lambda: False) as page:
+        assert page == "page"
+    assert calls == ["started", 9000, "local", "closed"]
+    stopped = iter([False, True])
+    with pytest.raises(Cancelled), open_page(Config(), rig.cookie(), lambda: next(stopped)):
+        pytest.fail("must stop before using a page")
+    assert calls[-2:] == ["started", "closed"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("BrowserQueueCancelledError", Cancelled),
+        ("BrowserOperationTimeoutError", NetworkError),
+        ("wait", NetworkError),
+        ("launch", ConfigError),
+    ],
+)
+def test_browser_queue_failures(monkeypatch, rig, reason, expected):
+    errors = {"wait": TimeoutError, "launch": RuntimeError}
+    for name in ("BrowserQueueCancelledError", "BrowserOperationTimeoutError"):
+        errors[name] = type(name, (RuntimeError,), {})
+        monkeypatch.setattr(browser, name, errors[name], raising=False)
+
+    def fail(**kwargs):
+        raise errors[reason]("/local/path?key=credential")
+
+    monkeypatch.setattr(browser, "browser_context", fail, raising=False)
+    with pytest.raises(expected) as error, open_page(Config(), rig.cookie(), lambda: False):
+        pytest.fail("failed queue must not allocate a page")
+    assert "credential" not in str(error.value) and "/local/path" not in str(error.value)
+
+
+def test_status_model_preserves_all_public_fields(rig):
+    plugin = WeComIPGuard()
+
+    def check():
+        status = plugin.status(Response())
+        assert StatusResult.model_validate(status).model_dump(exclude_unset=True) == status
+
+    check()
+    plugin._guard = rig.build(enabled=False)
+    check()
+    guard = plugin._guard = rig.build()
+    guard.submit("login")
+    rig.drain(guard)
+    check()
+    rig.peer.polls = ["verify"]
+    rig.drain(guard, 2)
+    check()
+    guard.command(event("/wxcode", arg_str="+ 012345"))
+    rig.drain(guard)
+    assert guard.login.valid
+    check()
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_diagnostic_model(monkeypatch, failed):
+    def query(url, timeout):
+        if failed:
+            raise NetworkError("offline")
+        return "8.8.8.8"
+
+    monkeypatch.setattr(ip_manager, "query", query)
+    data = WeComIPGuard().test_ip({"ip_sources": list(IP_SOURCES)}, Response())
+    assert data["success"] is not failed
+    assert DiagnosticResult.model_validate(data).model_dump(exclude_unset=True) == data

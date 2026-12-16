@@ -1,9 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app.schemas.types import MessageChannel
-from wecomipguard.commands import COMMANDS, Command, CommandGate, registration
-from wecomipguard.models import ConfigError, LoginState
+from app.plugins.wecomipguard.commands import COMMANDS, Command, CommandGate, registration
+from app.plugins.wecomipguard.models import ConfigError, LoginState
+from conftest import Channel as MessageChannel
 
 
 def event(command="/wxstatus", **kwargs):

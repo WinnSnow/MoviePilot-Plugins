@@ -6,20 +6,22 @@ from threading import enumerate as threads
 from types import SimpleNamespace
 
 import pytest
-from app.db.user_oper import get_current_active_superuser
+from app.plugins.wecomipguard import WeComIPGuard
+from app.plugins.wecomipguard.guard import Guard
+from app.plugins.wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, Config, ConfigError, NetworkError
+from app.plugins.wecomipguard.scheduler import Scheduler
+from app.plugins.wecomipguard.storage import Store
+from conftest import TARGET
+from conftest import admin as get_current_active_superuser
 from fastapi import FastAPI, Response
 from httpx import ASGITransport, AsyncClient
-from wecomipguard import WeComIPGuard
-from wecomipguard.guard import Guard
-from wecomipguard.models import IP_SOURCES, LEGACY_IP_SOURCES, Config, ConfigError, NetworkError
-from wecomipguard.scheduler import Scheduler
-from wecomipguard.storage import Store
 
 
 def test_default_model_and_market():
     plugin = WeComIPGuard()
-    entry = json.loads((Path(__file__).parents[1] / "package.v2.json").read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == "1.0.5"
+    manifest = Path(__file__).parents[1] / f"package.{TARGET}.json"
+    entry = json.loads(manifest.read_text())[type(plugin).__name__]
+    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.5", "v3": "2.0.0"}[TARGET]
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []
@@ -269,7 +271,7 @@ def test_store_limit_and_corruption(tmp_path):
 
 
 def test_ip_summary_persists_after_restart_and_host_log_failure(tmp_path, monkeypatch):
-    from wecomipguard import storage
+    from app.plugins.wecomipguard import storage
 
     def broken(message):
         raise OSError("host log offline")

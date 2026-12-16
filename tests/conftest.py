@@ -5,13 +5,21 @@ or route an explicitly selected endpoint to the loopback server.
 """
 
 import logging
+import os
 import sys
 from dataclasses import replace
 from enum import Enum
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 import requests
+
+TARGET = os.environ.get("WXG_TARGET", "v2")
+if TARGET not in ("v2", "v3"):
+    raise ValueError("WXG_TARGET must be v2 or v3")
+PLUGINS = Path(__file__).resolve().parents[1] / f"plugins.{TARGET}"
+collect_ignore = ["test_sdk_v3.py"] if TARGET == "v2" else []
 
 
 class Channel(Enum):
@@ -48,24 +56,44 @@ def module(name, **kwargs):
     obj = ModuleType(name)
     obj.__dict__.update(kwargs)
     sys.modules[name] = obj
+    return obj
 
 
-for item in ("app", "app.core", "app.db", "app.schemas"):
+for item in ("app", "app.schemas"):
     module(item)
-module("app.core.config", settings=SimpleNamespace())
-module("app.log", logger=logging.getLogger("wecomipguard"))
-module(
-    "app.core.event", Event=SimpleNamespace, eventmanager=SimpleNamespace(register=lambda name: lambda f: f)
-)
-module("app.db.user_oper", get_current_active_superuser=admin)
-module("app.plugins", _PluginBase=Host)
-module("app.schemas.types", EventType=SimpleNamespace(PluginAction="plugin.action"), MessageChannel=Channel)
+event_type = SimpleNamespace(PluginAction="plugin.action")
+event_manager = SimpleNamespace(register=lambda name: lambda f: f)
+logger = logging.getLogger("wecomipguard")
+if TARGET == "v3":
+    module("app.plugins", __path__=[str(PLUGINS)])
+    module("app.api")
+    module("app.api.dependencies")
+    module("app.api.dependencies.auth", get_current_active_superuser=admin)
+    module("app.sdk", browser=module("app.sdk.browser"), __path__=[])
+    module("app.sdk.config", settings=SimpleNamespace())
+    module("app.sdk.events", Event=SimpleNamespace, eventmanager=event_manager)
+    module("app.sdk.logging", logger=logger)
+    module("app.sdk.plugin", _PluginBase=Host)
+    module("app.schemas.types", EventType=event_type, NotificationChannel=Channel)
+    SERVICE_MODULE = "app.sdk.services"
+else:
+    module("app.core")
+    module("app.db")
+    module("app.core.config", settings=SimpleNamespace())
+    module("app.log", logger=logger)
+    module("app.core.event", Event=SimpleNamespace, eventmanager=event_manager)
+    module("app.db.user_oper", get_current_active_superuser=admin)
+    module("app.plugins", _PluginBase=Host, __path__=[str(PLUGINS)])
+    module("app.schemas.types", EventType=event_type, MessageChannel=Channel)
+    SERVICE_MODULE = "app.helper.service"
 
-from wecomipguard.guard import Guard  # noqa: E402
-from wecomipguard.models import Application, Config, Identity, LoginExpired  # noqa: E402
-from wecomipguard.pushplus import Notifications  # noqa: E402
-from wecomipguard.storage import Store  # noqa: E402
-from wecomipguard.wecom import QR, VerifyRejected  # noqa: E402
+from app.plugins.wecomipguard.guard import Guard  # noqa: E402
+from app.plugins.wecomipguard.models import Application, Config, Identity, LoginExpired  # noqa: E402
+from app.plugins.wecomipguard.pushplus import Notifications  # noqa: E402
+from app.plugins.wecomipguard.storage import Store  # noqa: E402
+from app.plugins.wecomipguard.wecom import QR, VerifyRejected  # noqa: E402
+
+assert Path(sys.modules["app.plugins.wecomipguard"].__file__).resolve().parent == PLUGINS / "wecomipguard"
 
 
 @pytest.fixture(autouse=True)
