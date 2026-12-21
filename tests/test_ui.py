@@ -185,6 +185,55 @@ def test_federated_components(rig, ui):
     assert page.locator(".wxg").count() == 0
 
 
+@pytest.mark.skipif(TARGET != "v3", reason="V3 runtime replacement")
+def test_reload_rechecks_status_without_replaying_a_failed_action(rig, ui, monkeypatch):
+    page, plugin = ui
+    plugin._guard = rig.build()
+    calls = []
+
+    def retire(payload):
+        calls.append(payload["action"])
+        plugin.close()
+        return {"success": False, "message": "插件已停止"}
+
+    monkeypatch.setattr(plugin, "action", retire)
+    page.evaluate("mount('Page')")
+    page.get_by_role("button", name="同步 IP", exact=True).click()
+    page.get_by_text("正在重新读取插件运行状态…").wait_for()
+    assert not page.locator(".wg-warn").count()
+    plugin._guard = rig.build()
+    page.get_by_text("运行中", exact=True).wait_for()
+    assert "插件已停止" not in page.locator(".wg-body").inner_text()
+    assert "本次操作未执行" in page.locator(".wg-body").inner_text()
+    assert page.get_by_role("button", name="同步 IP", exact=True).is_enabled()
+    assert calls == ["ip"] and not plugin._guard.scheduler.jobs
+
+
+@pytest.mark.skipif(TARGET != "v3", reason="V3 runtime replacement")
+def test_stale_route_hint_is_distinct_from_initialization_error_and_disabled(rig, ui):
+    page, plugin = ui
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("mount('Page')")
+    page.get_by_text("正在重新读取插件运行状态…").wait_for()
+    page.get_by_text("高级操作 → 重新加载", exact=False).wait_for()
+    assert page.locator(".wg-warn").count() == 1
+    assert "保存并启用" not in page.locator(".wg-body").inner_text()
+    screenshot(page, "reload-hint")
+
+    plugin.init_plugin({"enabled": True, "timeout": -1})
+    page.get_by_label("刷新状态").click()
+    page.get_by_text("timeout", exact=False).wait_for()
+    assert page.locator(".wg-warn").count() == 1
+    assert "重新加载" not in page.locator(".wg-body").inner_text()
+
+    plugin._guard = rig.build(enabled=False)
+    page.get_by_label("刷新状态").click()
+    page.get_by_text("已停用", exact=True).wait_for()
+    assert "保存并启用" in page.locator(".wg-body").inner_text()
+    assert page.get_by_role("button", name="同步 IP", exact=True).is_disabled()
+    assert not page.get_by_role("alert").count()
+
+
 def test_read_only_ip_editor_and_restore_while_disabled(rig, ui, monkeypatch):
     page, plugin = ui
     plugin._guard = rig.build(enabled=False)

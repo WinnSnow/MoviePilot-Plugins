@@ -1,5 +1,6 @@
 """V3-only host contracts. Run with WXG_TARGET=v3 in an independent interpreter."""
 
+import gc
 import importlib.util
 import json
 import os
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tomllib
 from types import SimpleNamespace
+from weakref import ref
 
 import pytest
 from app.plugins.wecomipguard import WeComIPGuard, ip_manager
@@ -45,7 +47,7 @@ def test_native_marketplace_package():
     subprocess.run([sys.executable, ROOT / "scripts/sync_v3.py", "--check"], check=True)
 
 
-def test_early_v3_host_base_class(monkeypatch):
+def test_early_v3_host_base_class(monkeypatch, rig):
     class EarlyHost(Host):
         pass
 
@@ -60,6 +62,14 @@ def test_early_v3_host_base_class(monkeypatch):
     assert isinstance(plugin, EarlyHost)
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert {spec["cmd"] for spec in plugin.get_command()} >= {"/wxlogin", "/登录"}
+    plugin._guard = rig.build()
+    routes = endpoints(plugin)
+    assert routes["/status"](Response())["enabled"]
+    previous = ref(plugin)
+    plugin.close()
+    del plugin
+    gc.collect()
+    assert previous() is None and not routes["/status"](Response())["enabled"]
 
 
 def test_bilingual_registration_and_help(rig):
@@ -190,6 +200,175 @@ def test_clone_does_not_consume_original_command(rig):
     assert rig.peer.qrs == 1
     assert primary._guard.login.active and not clone._guard.login.active
     assert len(clone.get_api()) == 4
+
+
+@pytest.fixture
+def running(monkeypatch):
+    manager = SimpleNamespace(running_plugins={})
+    sdk = SimpleNamespace(get_existing_instance=lambda: manager)
+    monkeypatch.setattr(sys.modules["app.sdk.plugin"], "PluginManager", sdk, raising=False)
+    return manager.running_plugins
+
+
+def endpoints(plugin):
+    return {item["path"]: item["endpoint"] for item in plugin.get_api()}
+
+
+def test_registered_routes_do_not_retain_a_worker_or_restore_an_unregistered_one(rig, running):
+    old = running["WeComIPGuard"] = WeComIPGuard()
+    old._guard = rig.build()
+    routes = endpoints(old)
+    assert routes["/status"](Response())["enabled"]
+    running.clear()
+    # Even a still-live worker is not authoritative once removed from the host registry.
+    response = Response()
+    assert not routes["/status"](response)["enabled"] and old.get_state()
+    assert "no-store" in response.headers["Cache-Control"]
+    assert not routes["/action"]({"action": "check"})["success"]
+    assert not routes["/verify"]({"code": "012345", "nonce": "old"}, Response())["success"]
+    assert not routes["/test_ip"]({"ip_sources": list(IP_SOURCES)}, Response())["success"]
+    assert not old._guard.scheduler.jobs
+    previous = ref(old)
+    running["WeComIPGuard"] = old
+    old.close()
+    assert routes["/test_ip"]({"ip_sources": []}, Response())["message"] == "插件已停止"
+    running.clear()
+    del old
+    gc.collect()
+    assert previous() is None
+    assert not routes["/status"](Response())["enabled"]
+    current = running["WeComIPGuard"] = WeComIPGuard()
+    current._guard = rig.build()
+    assert routes["/status"](Response())["enabled"]
+    assert routes["/action"]({"action": "check"})["success"]
+    assert current._guard.serial == 1
+
+
+def test_retired_routes_use_current_worker_once_without_taking_ownership(rig, running):
+    old = WeComIPGuard()
+    old._guard = rig.build()
+    routes = endpoints(old)
+    old.close()
+    current = running["WeComIPGuard"] = WeComIPGuard()
+    guard = current._guard = rig.build(auto_sync=False)
+    response = Response()
+    assert routes["/status"](response)["enabled"]
+    assert "no-store" in response.headers["Cache-Control"]
+    guard.store.record("巡检", "来自当前实例")
+    assert routes["/status"](Response())["history"][-1]["message"] == "来自当前实例"
+    with current._probe_lock:
+        probe = routes["/test_ip"]({"ip_sources": list(IP_SOURCES)}, Response())
+        assert not probe["success"] and "正在检测" in probe["message"]
+
+    old.command_action(SimpleNamespace(event_data=event("/登录")))
+    assert not guard.scheduler.jobs and not old.get_state()
+    assert old.status(Response())["error"] == "插件已停止"
+    assert not old.action({"action": "login"})["success"]
+    assert not routes["/action"]({"action": "verify"})["success"]
+    assert routes["/action"]({"action": "login"})["id"] == 1
+    rig.drain(guard)
+    rig.peer.polls = ["verify"]
+    rig.drain(guard, 2)
+    nonce = routes["/status"](Response())["login"]["verification"]["nonce"]
+    assert routes["/verify"]({"code": "012345", "nonce": "old"}, Response())["id"] == 2
+    rig.drain(guard)
+    assert guard.login.verification.attempts == 0 and not guard.login.valid
+    response = Response()
+    assert routes["/verify"]({"code": "012345", "nonce": nonce}, response)["id"] == 3
+    assert "no-store" in response.headers["Cache-Control"]
+    rig.drain(guard)
+    assert guard.serial == 3 and rig.peer.qrs == 1 and guard.login.valid
+    old.close()
+    assert old._guard is None and current.get_state() and not guard.scheduler.stopping.is_set()
+
+
+def test_retired_routes_follow_reimport_disable_failure_and_unload(monkeypatch, running, tmp_path):
+    routes = endpoints(WeComIPGuard())
+    name = WeComIPGuard.__module__
+    monkeypatch.setattr(sys.modules["app.plugins"], "wecomipguard", None)
+    for key in list(sys.modules):
+        if key == name or key.startswith(name + "."):
+            monkeypatch.delitem(sys.modules, key)
+    module = importlib.import_module(name)
+    assert module.WeComIPGuard is not WeComIPGuard and module.ConfigError is not ConfigError
+    current = running["WeComIPGuard"] = module.WeComIPGuard()
+    current.root = tmp_path
+    current.init_plugin({"enabled": False})
+    status = routes["/status"](Response())
+    assert not status["enabled"] and "error" not in status and not status["scheduler"]["jobs"]
+    assert routes["/action"]({"action": "ip"}) == {"success": False, "message": "插件未启用"}
+    current.close()
+
+    failed = running["WeComIPGuard"] = module.WeComIPGuard()
+    failed.init_plugin({"enabled": True, "timeout": -1})
+    assert "timeout" in routes["/status"](Response())["error"]
+    assert routes["/action"]({"action": "ip"})["message"] == failed._error
+    running.clear()
+    assert routes["/status"](Response())["error"] == "插件已停止"
+    assert not routes["/action"]({"action": "ip"})["success"]
+
+
+def test_retired_clone_never_falls_back_to_primary(rig, running):
+    class WeComIPGuardOffice(WeComIPGuard):
+        is_clone = True
+        plugin_instance_id = "WeComIPGuardOffice"
+        plugin_source_id = "WeComIPGuard"
+
+    routes = endpoints(WeComIPGuardOffice())
+    primary = running["WeComIPGuard"] = WeComIPGuard()
+    primary._guard = rig.build()
+    assert routes["/status"](Response())["error"] == "插件已停止"
+    clone = running["WeComIPGuardOffice"] = WeComIPGuardOffice()
+    clone._guard = rig.build(agent_ids=("1000003",))
+    assert routes["/status"](Response())["agent_ids"] == ["1000003"]
+    assert routes["/action"]({"action": "check"})["success"]
+    assert clone._guard.serial == 1 and primary._guard.serial == 0
+    running["WeComIPGuardOffice"] = primary
+    assert not routes["/action"]({"action": "check"})["success"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("_http_contract", None),
+        ("plugin_author", "other"),
+        ("is_clone", True),
+        ("plugin_instance_id", "WeComIPGuardOffice"),
+        ("plugin_source_id", "other"),
+    ],
+)
+def test_retired_routes_reject_unrelated_same_id(rig, running, field, value):
+    routes = endpoints(WeComIPGuard())
+    other = running["WeComIPGuard"] = WeComIPGuard()
+    other._guard = rig.build()
+    setattr(other, field, value)
+    assert routes["/status"](Response())["error"] == "插件已停止"
+    assert not routes["/action"]({"action": "check"})["success"]
+    assert other._guard.serial == 0
+
+
+def test_no_implicit_manager_creation_or_fallback_during_shutdown(monkeypatch, rig):
+    calls = []
+
+    class Manager:
+        def __init__(self):
+            pytest.fail("HTTP must not construct the host manager")
+
+        @staticmethod
+        def get_existing_instance():
+            calls.append(True)
+            if len(calls) == 1:
+                return None
+            raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(sys.modules["app.sdk.plugin"], "PluginManager", Manager, raising=False)
+    old = WeComIPGuard()
+    old._guard = rig.build()
+    routes = endpoints(old)
+    assert old.get_state() and not calls
+    assert routes["/status"](Response())["error"] == "插件已停止"
+    assert routes["/action"]({"action": "ip"})["message"] == "插件已停止"
+    assert len(calls) == 2 and not old._guard.scheduler.jobs
 
 
 def test_v3_interactions_and_legacy_channels(monkeypatch):

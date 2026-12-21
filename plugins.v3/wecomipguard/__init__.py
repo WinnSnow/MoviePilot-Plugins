@@ -1,6 +1,7 @@
 """MoviePilot V3 plugin entry point for 企微可信IP守护."""
 
 from threading import Lock, RLock
+from weakref import ref
 
 from app.api.dependencies.auth import get_current_active_superuser
 from app.schemas.types import EventType
@@ -40,19 +41,92 @@ def require_admin(user=Depends(get_current_active_superuser)):  # noqa: B008
         raise HTTPException(status_code=403, detail="需要已启用的超级管理员账号")
 
 
+class _HttpRoutes:
+    """MP can keep a route longer than a plugin. Never bind it to a particular worker."""
+
+    def __init__(self, plugin):
+        self._instance_id = type(plugin).__name__
+        self._identity = self._key(plugin)
+        try:
+            from app.sdk.plugin import PluginManager
+
+            self._manager = PluginManager.get_existing_instance
+        except (ImportError, AttributeError):
+            # Early V3 has no registry API. Do not keep even that instance alive.
+            self._manager = None
+            self._legacy = ref(plugin)
+
+    @staticmethod
+    def _key(plugin):
+        # Reloading changes class identity. Another market plugin also uses our ID.
+        return (
+            type(plugin).__name__,
+            getattr(plugin, "_http_contract", None),
+            getattr(plugin, "plugin_author", None),
+            getattr(plugin, "is_clone", False),
+            getattr(plugin, "plugin_instance_id", None),
+            getattr(plugin, "plugin_source_id", None),
+        )
+
+    def _current(self):
+        try:
+            if self._manager is None:
+                current = self._legacy()
+            else:
+                manager = self._manager()
+                current = manager.running_plugins.get(self._instance_id) if manager is not None else None
+            if current is None or self._key(current) != self._identity:
+                return None
+            # MP publishes before init and removes after close. Preserve real init errors.
+            guard = current._guard
+            if guard is None:
+                return current if current._error else None
+            return None if guard.scheduler.stopping.is_set() else current
+        except Exception:
+            # During shutdown, never fall back to a previous instance or create a manager.
+            return None
+
+    def status(self, response: Response):
+        current = self._current()
+        if current is not None:
+            return current.status(response)
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
+        return {"enabled": False, "events": EVENTS, "error": "插件已停止"}
+
+    @staticmethod
+    def _unavailable(response=None):
+        if response is not None:
+            response.headers["Cache-Control"] = "no-store"
+        return {"success": False, "message": "插件已停止"}
+
+    def test_ip(self, payload: dict, response: Response):
+        current = self._current()
+        return current.test_ip(payload, response) if current is not None else self._unavailable(response)
+
+    def action(self, payload: dict):
+        current = self._current()
+        return current.action(payload) if current is not None else self._unavailable()
+
+    def verify(self, payload: dict, response: Response):
+        current = self._current()
+        return current.verify(payload, response) if current is not None else self._unavailable(response)
+
+
 class WeComIPGuard(_PluginBase):
     plugin_name = "企微可信IP守护"
     plugin_desc = (
         "自动维护多应用的企业微信可信 IPv4，支持 CookieCloud 恢复、扫码登录、PushPlus 提醒和企微指令。"
     )
     plugin_icon = "Wecom_A.png"
-    plugin_version = "2.0.2"
+    plugin_version = "2.0.3"
     plugin_label = "消息通知"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
     plugin_config_prefix = "wecomipguard_"
     plugin_order = 26
     auth_level = 1
+    _http_contract = "WinnSnow/WeComIPGuard:1"
 
     def __init__(self):
         super().__init__()
@@ -128,9 +202,8 @@ class WeComIPGuard(_PluginBase):
                 self._site(self.plugin_name, self._error)
 
     def get_state(self):
-        return bool(
-            self._guard and self._guard.config.enabled and not self._guard.scheduler.stopping.is_set()
-        )
+        guard = self._guard
+        return bool(guard and guard.config.enabled and not guard.scheduler.stopping.is_set())
 
     def stop_service(self):
         with self._lock:
@@ -187,6 +260,7 @@ class WeComIPGuard(_PluginBase):
             log_event("企微指令", "插件未启用或初始化失败，未执行", "warning")
 
     def get_api(self):
+        routes = _HttpRoutes(self)
         return [
             {
                 "path": path,
@@ -199,10 +273,10 @@ class WeComIPGuard(_PluginBase):
                 "summary": title,
             }
             for path, method, endpoint, title, model in (
-                ("/status", "GET", self.status, "企微守护运行概览", StatusResult),
-                ("/test_ip", "POST", self.test_ip, "仅检测公网 IPv4 出口", DiagnosticResult),
-                ("/action", "POST", self.action, "执行企微守护操作", ActionResult),
-                ("/verify", "POST", self.verify, "提交当前企微登录验证", ActionResult),
+                ("/status", "GET", routes.status, "企微守护运行概览", StatusResult),
+                ("/test_ip", "POST", routes.test_ip, "仅检测公网 IPv4 出口", DiagnosticResult),
+                ("/action", "POST", routes.action, "执行企微守护操作", ActionResult),
+                ("/verify", "POST", routes.verify, "提交当前企微登录验证", ActionResult),
             )
         ]
 

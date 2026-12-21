@@ -21,7 +21,7 @@ def test_default_model_and_market():
     plugin = WeComIPGuard()
     manifest = Path(__file__).parents[1] / f"package.{TARGET}.json"
     entry = json.loads(manifest.read_text())[type(plugin).__name__]
-    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.6", "v3": "2.0.2"}[TARGET]
+    assert entry["version"] == plugin.plugin_version == {"v2": "1.0.6", "v3": "2.0.3"}[TARGET]
     assert entry["name"] == plugin.plugin_name
     assert plugin.get_render_mode() == ("vue", "dist/assets")
     assert plugin.get_page() is None and plugin.get_service() == []

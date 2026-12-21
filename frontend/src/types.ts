@@ -13,7 +13,7 @@ export type RecordInfo = {
 }
 export type HistoryItem = { at: number; message: string; level: string; kind: string }
 export type Status = {
-  enabled: boolean; server_time: number; error?: string; corp_id: string; corp_name: string; ip: string; ip_masked: string;
+  enabled: boolean; server_time?: number; error?: string; corp_id: string; corp_name: string; ip: string; ip_masked: string;
   ip_progress?: string; ip_result?: HistoryItem; wechat_issue?: string;
   cookie_source: string; cloud_enabled: boolean; cloud_configured: boolean; push_enabled: boolean; wechat_configured: boolean;
   login: {

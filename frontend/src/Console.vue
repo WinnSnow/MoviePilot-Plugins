@@ -13,6 +13,8 @@ const emit = defineEmits(['close', 'save', 'switch', 'layout'])
 const current = ref<Tab>('运行概览')
 const status = ref<Status>()
 const fault = ref('')
+const stoppedChecks = ref(0)
+const rechecking = computed(() => stoppedChecks.value > 0 && stoppedChecks.value <= 3)
 const message = ref('')
 const recentId = ref(0)
 const busy = ref(false)
@@ -85,19 +87,29 @@ async function refresh() {
     if (!data || typeof data.enabled !== 'boolean') throw Error()
     if (data.login?.state !== status.value?.login?.state && data.login?.active) message.value = ''
     received = performance.now()
-    now.value = data.server_time
+    now.value = data.server_time ?? 0
     status.value = data
     if (afterSubmit) ipRequest.value = ''
-    fault.value = data.error || ''
+    // A pre-2.0.3 route can still answer while MP replaces the runtime and its routes.
+    stoppedChecks.value = v3 && !data.enabled && data.error === '插件已停止' ? stoppedChecks.value + 1 : 0
+    fault.value = stoppedChecks.value
+      ? '暂未获取到插件运行状态。若插件已启用，请点击「高级操作 → 重新加载」。'
+      : data.error || ''
+    if (v3 && !data.enabled) {
+      if (recentId.value || message.value === data.error) message.value = ''
+      recentId.value = 0
+      if (ipError.value === data.error) ipError.value = ''
+    }
     if (recentId.value && data.last_action?.id === recentId.value) {
       message.value = data.last_action.message
       recentId.value = 0
     }
   } catch {
+    stoppedChecks.value = 0
     fault.value = '暂时未能读取状态，请检查 MoviePilot 连接和管理员权限。'
   } finally {
     fetching = false
-    const seconds = recentId.value || loading.value ? 1 : login.value?.active ? status.value?.poll_seconds || 2 : 15
+    const seconds = rechecking.value || recentId.value || loading.value ? 1 : login.value?.active ? status.value?.poll_seconds || 2 : 15
     refreshAfter(seconds * 1000)
   }
 }
@@ -125,7 +137,11 @@ async function act(action: string, app_id = '') {
     } else {
       result = unwrap(await props.api.post(root + '/action', { action, app_id }))
     }
-    if (ipTask) {
+    if (v3 && !result.success && result.message === '插件已停止') {
+      ipRequest.value = ''
+      recentId.value = 0
+      message.value = '本次操作未执行，请在状态恢复后重试。'
+    } else if (ipTask) {
       ipRequest.value = result.success ? 'accepted' : ''
       if (!result.success) ipError.value = result.message || 'IP 任务提交失败，请重试。'
     } else {
@@ -157,7 +173,7 @@ onMounted(() => {
   emit('layout', { maxWidth: '62rem' })
   refresh()
   clock = window.setInterval(() => {
-    if (status.value) now.value = status.value.server_time + (performance.now() - received) / 1000
+    if (status.value?.server_time != null) now.value = status.value.server_time + (performance.now() - received) / 1000
   }, 1000)
 })
 onBeforeUnmount(() => {
@@ -191,14 +207,15 @@ onBeforeUnmount(() => {
               @click="select(tab)">{{ tab }}<i v-if="tab === '登录管理' && login?.active"/></button>
     </nav>
     <div ref="body" class="wg-body">
-      <p v-if="fault" class="wg-note wg-warn" role="alert">{{ fault }}</p>
+      <p v-if="rechecking" class="wg-note" role="status">正在重新读取插件运行状态…</p>
+      <p v-else-if="fault" class="wg-note wg-warn" role="alert">{{ fault }}</p>
       <p v-if="message" class="wg-note" role="status">
         <span>{{ message }}</span>
         <button class="wg-plain" type="button" aria-label="收起提醒" @click="message = ''"><Icon name="close"/></button>
       </p>
       <p v-if="!status && !fault" class="wg-empty">正在读取守护状态…</p>
       <template v-if="status && !configMode">
-        <div v-if="!status.enabled" class="wg-note wg-warn">
+        <div v-if="!status.enabled && !(v3 && status.error)" class="wg-note wg-warn">
           插件未运行，保存并启用后开始维护。
           <button type="button" @click="emit('switch')">打开配置</button>
         </div>

@@ -4,7 +4,7 @@
 
 | MoviePilot | 插件版本 | 本地仓库下载 | 说明 |
 |---|---|---|---|
-| V3，3.0.0 至 3.x | **2.0.2** | [V3 发布包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/tag/WeComIPGuard_v2.0.2) | [升级、格式与验收](docs/V3.md) |
+| V3，3.0.0 至 3.x | **2.0.3** | [V3 发布包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/tag/WeComIPGuard_v2.0.3) | [升级、格式与验收](docs/V3.md) |
 | V2，2.12.0 至 2.x | **1.0.6** | [V2 安装包](https://github.com/WinnSnow/MoviePilot-Plugins/releases/download/v1.0.6/WeComIPGuard-v1.0.6.zip) | [V2 验收报告](docs/ACCEPTANCE.md) |
 
 **首次使用建议先留空应用列表**。启用后完成登录，核对企业，再选择应用。保存已选应用会重新加载插件，并立即启动巡检和同步。首次运行已有的 IP 会保留，插件不会将其记为自己添加的地址。
@@ -22,6 +22,8 @@ https://github.com/WinnSnow/MoviePilot-Plugins
 ```
 
 保存并刷新市场，搜索 **企微可信IP守护**，确认作者 **WinnSnow**、来源 `WinnSnow/MoviePilot-Plugins`。V3 从 **2.0.1** 起支持[中英文指令](#指令列表)。宿主分别使用 [V3 索引](./package.v3.json) 或 [V2 索引](./package.v2.json)。
+
+**V3 2.0.3** 修复手动更新后后台仍运行、概览却提示「插件已停止」的问题。从旧版首次升级后，如果日志仍在更新但概览未恢复，请在 MP 的「高级操作 → 重新加载」中重载一次插件，无需重置配置。
 
 **从 V2 升到 V3** 时，先停用旧插件并备份插件配置和整个 `/config/plugins/WeComIPGuard/` 目录。安装 V3 版后核对原配置、企微连接和企业 ID，再启用。其他仓库也有同 ID 插件，安装前请确认来源，避免覆盖另一实现的配置。详见 [V3 迁移步骤](docs/V3.md)。
 
@@ -83,7 +85,7 @@ python -m playwright install chromium
 
 扫码会话加密保存在插件本地。CookieCloud 提供浏览器同步的备用会话，插件只读取其中的企微数据，不上传 Cookie，也不修改其他站点的数据。
 
-| 操作 | V2 · 1.0.6 | V3 · 2.0.2 |
+| 操作 | V2 · 1.0.6 | V3 · 2.0.3 |
 |---|---|---|
 | 启动、定时同步或点击「立即同步」 | 优先核验本地。本地有效时显示「待命，本地会话有效」，不会下载云端数据 | 沿用独立的云端核验，保留有效的本地登录 |
 | 本地缺少会话或企微明确要求重新登录 | 按配置尝试从 CookieCloud 恢复 | 按配置尝试从 CookieCloud 恢复 |
@@ -262,4 +264,4 @@ python scripts/package_release.py --target v3
 (cd release/v3 && sha256sum -c SHA256SUMS)
 ```
 
-V2 发布包在 `release/`，V3 在 `release/v3/`。V3 市场专用包文件名为 `wecomipguard_v2.0.2.zip`，根目录直接放插件文件。手动安装请用本地仓库包 `WeComIPGuard-v2.0.2.zip`。源码包附两代插件、Vue 源码、依赖锁文件、测试和打包脚本。详见 [更新记录](CHANGELOG.md)。
+V2 发布包在 `release/`，V3 在 `release/v3/`。V3 市场专用包文件名为 `wecomipguard_v2.0.3.zip`，根目录直接放插件文件。手动安装请用本地仓库包 `WeComIPGuard-v2.0.3.zip`。源码包附两代插件、Vue 源码、依赖锁文件、测试和打包脚本。详见 [更新记录](CHANGELOG.md)。
