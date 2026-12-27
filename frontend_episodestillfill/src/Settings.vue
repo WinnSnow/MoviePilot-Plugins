@@ -58,9 +58,9 @@ function save() {
         <span>启用插件<small>等待 MoviePilot 先刮削，只补缺失文件。</small></span>
       </label>
       <label class="toggle">
-        <input v-model="model.preview" type="checkbox" role="switch" />
-        <span>仅预览<small :class="{ warn: !model.preview }">{{ model.preview
-          ? '检查可补项目，不写文件、不发通知。' : '将写入缺失文件，保留已有图片和 NFO。' }}</small></span>
+        <input v-model="model.preview" :true-value="false" :false-value="true" type="checkbox" role="switch" />
+        <span>自动补刮<small :class="{ warn: !model.preview }">{{ model.preview
+          ? '后台只检查并记日志。仍可在扫描结果中手动补刮。' : '入库复查和定时检查会自动写入缺失文件。手动扫描始终只读。' }}</small></span>
       </label>
     </section>
 
@@ -132,7 +132,7 @@ function save() {
     </section>
     <footer>
       <span v-if="error" role="alert">{{ error }}</span>
-      <small v-else>保存会重载插件，清空等待复查的队列。</small>
+      <small v-else>保存会重载插件，清空扫描结果及待复查队列。</small>
       <button class="esf-btn primary" type="submit">保存配置</button>
     </footer>
   </form>

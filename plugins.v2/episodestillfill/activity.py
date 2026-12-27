@@ -89,7 +89,7 @@ class Activity:
                 "pending": 0,
                 "error": "",
             }
-        self.log("任务", f"开始{source} · {'仅预览' if preview else '仅补缺失'}")
+        self.log("任务", f"开始{source} · {'仅扫描' if preview else '仅补缺失'}")
 
     def update(self, **values):
         with self._lock:

@@ -1,6 +1,7 @@
 """MP v2：入库事件与媒体目录监控共用延迟队列，实际缺项才补刮。"""
 
 import os
+import sqlite3
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
@@ -20,7 +21,8 @@ from .activity import Activity, clean, item_name, reason
 from .core import Skip, repair
 from .host import HostRules, local_libraries, native_busy
 from .jellyfin import mapped_path, notify, parse_mappings
-from .smart import MissingFiles
+from .results import Report, ScanResults, empty_page
+from .smart import MissingFiles, episode_art
 from .tmdb import StopBatch, TmdbClient
 from .watcher import DirectoryWatcher
 
@@ -111,6 +113,7 @@ class Work:
     grouped: bool = False
     stamp: tuple | None = None
     attempt: int = 0
+    choices: dict | None = None
 
 
 def _stamp(path):
@@ -131,9 +134,9 @@ class EpisodeStillFill(_PluginBase):
     """沿用原插件 ID，升级不需要重新安装。"""
 
     plugin_name = "TMDB 智能补刮"
-    plugin_desc = "监控媒体库，等 MP 刮削后只补缺失的电影、剧集图片与 NFO，按路径通知 Jellyfin。实时查看当前影片、进度和日志。"
+    plugin_desc = "扫描媒体库，按结果单项、批量或全部补刮缺失图片与 NFO，支持自动兜底、进度日志和 Jellyfin 刷新。"
     plugin_icon = "scraper.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.3.0"
     plugin_label = "刮削,媒体库"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
@@ -152,6 +155,7 @@ class EpisodeStillFill(_PluginBase):
         self._legacy_config = False
         self._error = ""
         self._activity = Activity()
+        self._results = None
 
     def init_plugin(self, config: dict | None = None):
         """先停止上一轮监控，旧配置不自动扩大写入范围。"""
@@ -177,7 +181,7 @@ class EpisodeStillFill(_PluginBase):
             logger.error(f"智能补刮未启用：{err}")
             return
         self._options = cfg
-        note = f"已启用 · {len(cfg.roots)} 个监控目标 · {'仅预览' if cfg.preview else '仅补缺失'}"
+        note = f"已启用 · {len(cfg.roots)} 个监控目标 · {'仅扫描' if cfg.preview else '仅补缺失'}"
         activity.log("插件", note)
         logger.info(f"智能补刮：{note}")
         if cfg.watch != "off":
@@ -200,6 +204,7 @@ class EpisodeStillFill(_PluginBase):
         """锁外停止监控，避免等待中的监控回调和重载互锁。"""
         with self._queue_lock:
             self._options = None
+            self._results = None
             watcher, self._watcher = self._watcher, None
             self._queue.clear()
             self._written.clear()
@@ -214,7 +219,7 @@ class EpisodeStillFill(_PluginBase):
         jobs = [
             {
                 "id": "scan",
-                "name": "智能补刮 · 目录补漏",
+                "name": "智能补刮 · 定时检查",
                 "trigger": "interval",
                 "func": self.scan,
                 "kwargs": {"hours": cfg.hours},
@@ -333,7 +338,7 @@ class EpisodeStillFill(_PluginBase):
                     if cfg is not self._options:
                         return
                     dirs[:] = [d for d in dirs if not d.startswith((".", "#", "@", "~", "$RECYCLE.BIN"))]
-                    for name in files:
+                    for name in sorted(files, key=str.casefold):
                         video = Path(base, name)
                         if cfg.includes(video):
                             yield video
@@ -372,20 +377,28 @@ class EpisodeStillFill(_PluginBase):
             "重试", f"{job.video.name} · {delays[job.attempt] // 60} 分钟后第 {job.attempt + 1} 次重试"
         )
 
-    def _process(self, cfg, job, batch, groups, saved):
+    def _process(self, cfg, job, batch, groups, saved, report=None):
         """一次只补某个视频缺少的项目，文件变化或重载后立即放弃本轮写入。"""
         video = job.video
         activity = batch.activity
         with self._queue_lock:
             pending = self._queue.get(video)
-            if pending and not pending.attempt:
-                activity.count("deferred")
-                return False
-        if not video.is_file() or not cfg.allows_parent(video):
+        if pending and not pending.attempt:
+            activity.count("deferred")
+            if report:
+                report.skip("等待入库文件稳定，请稍后重新扫描")
+            return False
+        if not cfg.includes(video) or not video.is_file() or not cfg.allows_parent(video):
+            if report:
+                report.skip("文件已移走或目录超出范围")
             activity.count("skip")
             activity.log("跳过", f"{video.name} · 文件已移走或目录超出范围", "warn")
             return False
         initial = _stamp(video)
+        if report:
+            report.stamp = initial
+            if not initial or (job.choices is not None and job.stamp != initial):
+                raise Skip("视频已变更，请重新扫描")
         if job.stamp and job.stamp != initial:
             activity.count("deferred")
             if not initial:
@@ -411,11 +424,28 @@ class EpisodeStillFill(_PluginBase):
             if not batch.rules.allowed(video, "episode", "thumb"):
                 activity.count("deferred")
                 return False
-            activity.target(None)
-            result = repair(video, batch.client, cfg.preview, job.media_id, grouped or cfg.strict, cancelled)
-            results = [(result, None)]
+            target = episode_art(video)
+            if report and not report.accepts(target):
+                raise Skip("单集图目标已变化，请重新扫描")
+            activity.target(target)
+            identity = None
+
+            def check(episode):
+                nonlocal identity
+                identity = episode
+                if report:
+                    report.verify(target, episode.show_id, episode)
+
+            result = repair(
+                video, batch.client, batch.cfg.preview, job.media_id, grouped or cfg.strict, cancelled, check
+            )
+            if report:
+                report.record(target, result, identity.show_id if identity else None, identity)
+            results = [(result, target)]
         else:
-            results = batch.process(video, job.kind, job.media_id, grouped, cancelled, self._record_write)
+            results = batch.process(
+                video, job.kind, job.media_id, grouped, cancelled, self._record_write, report
+            )
         retry = False
         count = 0
         for result, target in results:
@@ -429,13 +459,13 @@ class EpisodeStillFill(_PluginBase):
                 activity.log("已补", description, "success")
                 logger.info(f"已补刮：{path}")
             elif result == "preview":
-                activity.log("预览", description)
-                logger.info(f"预览可补：{path}（Jellyfin：{mapped_path(notify_path, cfg.mappings)}）")
+                activity.log("可补", description)
+                logger.info(f"扫描可补：{path}（Jellyfin：{mapped_path(notify_path, cfg.mappings)}）")
             elif result in ("missing", "skip"):
                 if result == "missing":
                     activity.log("暂缺", f"{description} · TMDB 暂无可用图片", "warn")
                 retry = True
-        if not count:
+        if not count and not job.choices:
             activity.count("complete")
         return retry
 
@@ -445,48 +475,98 @@ class EpisodeStillFill(_PluginBase):
         if cfg and self._run_lock.acquire(blocking=False):
             self._execute(cfg, activity, incoming)
 
-    def request_scan(self, preview):
-        """面板只接受当前预览标志，不从请求接收目录、服务器或写入策略。"""
-        cfg, activity = self._options, self._activity
-        if not cfg:
-            return {"success": False, "message": self._error or "请先启用插件"}
-        if preview is not cfg.preview:
-            return {"success": False, "message": "配置已变化，请刷新后重新确认运行模式"}
+    def results(self, page=1, size=30, state="", q=""):
+        results = self._results
+        return results.page(page, size, state, q) if results else empty_page()
+
+    def request_scan(self):
+        """所有手动扫描均只读，不受后台自动补刮开关影响。"""
+        return self._start_panel()
+
+    def request_fill(self, payload):
+        if not isinstance(payload, dict):
+            return {"success": False, "message": "请从扫描结果选择可补项"}
+        return self._start_panel(payload)
+
+    def _start_panel(self, payload=None):
         if not self._run_lock.acquire(blocking=False):
             return {"success": False, "message": "已有任务正在运行"}
+        launched = False
         try:
-            Thread(
-                target=self._execute, args=(cfg, activity, False), daemon=True, name="EpisodeStillScan"
-            ).start()
-        except RuntimeError:
-            self._run_lock.release()
-            return {"success": False, "message": "后台任务启动失败"}
-        return {"success": True, "message": "目录补漏已启动"}
+            with self._queue_lock:
+                cfg, activity = self._options, self._activity
+                results = self._results if payload is not None else None
+            if not cfg:
+                return {"success": False, "message": self._error or "请先启用插件"}
+            count = 0
+            if payload is None:
+                results = ScanResults()
+                with self._queue_lock:
+                    if cfg is not self._options:
+                        return {"success": False, "message": "配置已变化，请刷新后重试"}
+                    self._results = results
+            elif results:
+                count = results.select(payload)
+            else:
+                return {"success": False, "message": "扫描结果已失效，请重新扫描"}
+            thread = Thread(
+                target=self._execute,
+                args=(cfg, activity, False, results, count),
+                daemon=True,
+                name="EpisodeStillScan",
+            )
+            thread.start()
+            launched = True
+            return {
+                "success": True,
+                "message": "补刮已启动" if count else "扫描已启动",
+                "scan_id": results.summary()["scan_id"],
+            }
+        except ValueError as err:
+            return {"success": False, "message": str(err)}
+        except (sqlite3.Error, RuntimeError, OSError):
+            if results and payload is None:
+                results.finish("启动扫描失败，请重试")
+            return {"success": False, "message": "后台任务启动失败，请检查临时存储空间"}
+        finally:
+            if not launched:
+                self._run_lock.release()
 
-    def _execute(self, cfg, activity, incoming):
+    def _execute(self, cfg, activity, incoming, results=None, fill_count=0):
         """进度按视频计数；结果按缺失项目计数，一部剧可能对应多个文件。"""
         started = False
         error = ""
+        scanning = results is not None and not fill_count
+        # cfg 始终保留原配置对象，用于重载取消检测；任务模式只传递给补刮器。
+        readonly = scanning if results is not None else cfg.preview
         try:
             if cfg is not self._options:
                 return
             jobs = self._ready(cfg) if incoming else None
             if incoming and not jobs:
                 return
-            source = "变动复查" if incoming else "目录补漏"
-            activity.begin(source, cfg.preview)
+            source = "变动复查" if incoming else "定时检查"
+            if results:
+                source = "按结果补刮" if fill_count else "手动扫描"
+            activity.begin(source, readonly)
             started = True
-            logger.info(f"开始{source}，模式：{'预览' if cfg.preview else cfg.scope}")
-            if not incoming:
-                # 一遍遍历，不对 NAS 进行二次扫描；仅暂存路径，处理时再核实文件。
+            logger.info(f"开始{source}，模式：{'仅扫描' if readonly else cfg.scope}")
+            if fill_count:
+                jobs = (
+                    Work(video, stamp=stamp, choices=choices) for video, stamp, choices in results.groups()
+                )
+                total = fill_count
+            elif incoming:
+                total = len(jobs)
+            else:
+                # 只遍历一次目录。按结果补刮不走这里，也不加入扫描后出现的新目标。
                 videos = []
                 for video in self._videos(cfg, activity):
                     videos.append(str(video))
                     activity.update(total=len(videos))
                 jobs = (Work(Path(path)) for path in videos)
-            activity.update(
-                phase="scrape", current="", action="检查缺失项", total=len(jobs) if incoming else len(videos)
-            )
+                total = len(videos)
+            activity.update(phase="scrape", current="", action="检查缺失项", total=total)
             if cfg is not self._options:
                 return
             groups = set(self.get_data("group_dirs") or [])
@@ -498,7 +578,7 @@ class EpisodeStillFill(_PluginBase):
             saved = set()
             with requests.Session() as session:
                 batch = MissingFiles(
-                    cfg,
+                    replace(cfg, preview=readonly),
                     TmdbClient(session, settings, logger),
                     HostRules(logger, cfg.respect, activity.log),
                     logger,
@@ -508,8 +588,11 @@ class EpisodeStillFill(_PluginBase):
                     if cfg is not self._options:
                         return
                     activity.focus(job.video)
+                    report = Report(results, job.video, job.choices) if results else None
                     try:
-                        retry = self._process(cfg, job, batch, groups, saved)
+                        retry = self._process(cfg, job, batch, groups, saved, report)
+                        if job.choices:
+                            raise Skip("文件、刮削策略或目录结构已变更，请重新扫描")
                     except StopBatch as err:
                         error = f"本次补刮提前终止：{err}"
                         logger.error(error)
@@ -519,6 +602,8 @@ class EpisodeStillFill(_PluginBase):
                                 self._retry(cfg, waiting)
                         break
                     except (Skip, OSError) as err:
+                        if report:
+                            report.skip(reason(err))
                         activity.count("skip")
                         activity.log("跳过", f"{job.video.name} · {reason(err)}", "warn")
                         logger.warning(f"跳过 {job.video.name}：{err}")
@@ -526,7 +611,7 @@ class EpisodeStillFill(_PluginBase):
                     if incoming and retry:
                         self._retry(cfg, job)
                     activity.update(processed=index + 1)
-            if cfg is self._options and cfg.server and not cfg.preview:
+            if cfg is self._options and cfg.server and not readonly:
                 self._refresh(cfg, sorted(saved), activity)
         except Exception as err:  # noqa: BLE001 - 后台线程异常也需结束进度并隔离异常详情
             # 不把请求异常内容、令牌或文件绝对路径传回浏览器。
@@ -537,6 +622,8 @@ class EpisodeStillFill(_PluginBase):
         finally:
             try:
                 if started and cfg is self._options:
+                    if scanning:
+                        results.finish(error)
                     logger.info(activity.finish(error))
                     try:
                         self.save_data("panel_v1", activity.snapshot())
@@ -587,11 +674,13 @@ class EpisodeStillFill(_PluginBase):
         """纯内存读，不在轮询期间扫描磁盘、访问媒体服务器或读取数据库。"""
         with self._queue_lock:
             cfg, watcher, activity = self._options, self._watcher, self._activity
+            results = self._results
             queued = len(self._queue)
             first = min(self._queue.values(), key=lambda job: job.due, default=None)
             retries = sum(job.attempt > 0 for job in self._queue.values())
         return {
             **activity.snapshot(logs=logs),
+            "results": results.summary() if results else None,
             "version": self.plugin_version,
             "time": int(time.time()),
             "enabled": bool(cfg),

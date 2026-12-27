@@ -90,16 +90,21 @@ def _movie_targets(video, mixed, single):
             yield Target("movie", shared.field, shared.path, (*shared.aliases, own.path, *alternatives))
 
 
-def _tv_targets(video, root, season, shared, separate_season):
+def episode_art(video):
     folder = video.parent
     thumb = video.with_name(video.stem + "-thumb.jpg")
     photo = video.with_suffix(".jpg")
-    yield Target(
+    return Target(
         "episode",
         "thumb",
         photo,
         (thumb, folder / "metadata" / photo.name, folder / "metadata" / thumb.name),
     )
+
+
+def _tv_targets(video, root, season, shared, separate_season):
+    folder = video.parent
+    yield episode_art(video)
     yield Target("episode", "nfo", video.with_suffix(".nfo"))
     if not shared:
         return
@@ -141,7 +146,7 @@ class MissingFiles:
             return None
         return self.shared_nfo(path, tag, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
-    def _plan(self, video, hint, media_id, grouped):
+    def _plan(self, video, hint, media_id, grouped, report=None):
         folder = video.parent
         if folder.name.casefold() in _EXTRAS or re.search(
             r"(?i)(?:^|[-. ])(?:trailer|sample|extras?)$", video.stem
@@ -188,6 +193,8 @@ class MissingFiles:
 
         missing = []
         for target in targets:
+            if report and not report.accepts(target):
+                continue
             if target.path in self.done or (self.cfg.scope == "images" and target.field == "nfo"):
                 continue
             if not single and not any(target.path.is_relative_to(base) for base in self.cfg.roots):
@@ -196,6 +203,8 @@ class MissingFiles:
                 continue
             if not target.exists(self.listing):
                 missing.append(target)
+            elif report:
+                report.record(target, "exists")
         if not missing:
             return
 
@@ -233,11 +242,14 @@ class MissingFiles:
             if grouped:
                 # 非标准组的季号即使碰巧相同也未必对应同一季。
                 missing = [t for t in missing if t.kind != "season"]
+        if report:
+            for target in missing:
+                report.verify(target, media_id, episode)
         for target in missing:
             yield target, media_id, episode
 
     def _fetch(self, target, media_id, episode):
-        """预览校验元数据及图片路径，但不下载图片。"""
+        """扫描校验元数据及图片路径，但不下载图片。"""
         kind = target.kind
         season = episode.season if kind == "season" else None
         if target.field == "nfo":
@@ -258,13 +270,14 @@ class MissingFiles:
             self.activity.update(action=f"下载{item_name(target)}")
         return b"" if self.cfg.preview else jpeg(self.client.download(path))
 
-    def process(self, video, hint, media_id, grouped, cancelled, on_write):
+    def process(self, video, hint, media_id, grouped, cancelled, on_write, report=None):
         """逐项报告结果。某种图片暂缺不妨碍其他文件落盘。"""
-        for target, identity, episode in self._plan(video, hint, media_id, grouped):
+        for target, identity, episode in self._plan(video, hint, media_id, grouped, report):
             if cancelled():
                 return
             if self.activity:
                 self.activity.target(target)
+            message = ""
             try:
                 data = self._fetch(target, identity, episode)
                 if data is None:
@@ -282,9 +295,12 @@ class MissingFiles:
             except FileExistsError:
                 result = "exists"
             except (Skip, OSError) as err:
+                message = reason(err)
                 self.logger.warning(f"跳过 {target.path}：{err}")
                 if self.activity:
                     self.activity.log("跳过", f"{video.name} · {item_name(target)}：{reason(err)}", "warn")
                 result = "skip"
             self.done.add(target.path)
+            if report:
+                report.record(target, result, identity, episode, message)
             yield result, target

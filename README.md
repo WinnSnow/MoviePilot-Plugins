@@ -2,7 +2,7 @@
 
 | 插件 | 适用版本 | 功能 |
 |---|---|---|
-| [TMDB 智能补刮](docs/EpisodeStillFill.md) | V2 | 监控电影和剧集目录，补缺失的图片与 NFO，按路径通知 Jellyfin；实时进度、日志和首页卡片 |
+| [TMDB 智能补刮](docs/EpisodeStillFill.md) | V2 | 扫描结果支持单项、批量或全部补刮缺失图片与 NFO；自动兜底、进度日志与 Jellyfin 刷新 |
 | [企微可信IP守护](#企微可信ip守护--wecomipguard) | V2、V3 | 企微可信 IP 自动维护、CookieCloud 同步和消息指令 |
 
 两个插件共用市场地址 `https://github.com/WinnSnow/MoviePilot-Plugins`，按需独立安装。

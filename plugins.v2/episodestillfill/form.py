@@ -2,7 +2,7 @@
 
 
 def build(servers, libraries, legacy):
-    """全新安装使用智能预览，1.0 配置缺少的字段沿用旧版行为。"""
+    """全新安装使用只读扫描，1.0 配置缺少的字段沿用旧版行为。"""
     defaults = {
         "_libraries": libraries,
         "_servers": servers,

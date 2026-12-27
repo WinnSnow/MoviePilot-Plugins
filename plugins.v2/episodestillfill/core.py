@@ -158,11 +158,13 @@ def publish(target: Path, data: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
-def repair(video: Path, client, preview: bool, show_id=None, grouped=False, cancelled=None) -> str:
+def repair(video: Path, client, preview: bool, show_id=None, grouped=False, cancelled=None, check=None) -> str:
     """一次仅处理一个缺图文件；提交前再次检查是否已被原生刮削补齐。"""
     if _has_art(video):
         return "exists"
     episode = identify(video, show_id, grouped)
+    if check:
+        check(episode)
     path = client.lookup(episode)
     if not path:
         return "missing"

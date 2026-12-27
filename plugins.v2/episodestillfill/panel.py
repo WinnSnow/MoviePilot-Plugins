@@ -20,7 +20,17 @@ def routes(plugin):
         return plugin.get_form()[1]
 
     def scan(payload: dict):
-        return plugin.request_scan(payload.get("preview"))
+        # 旧版页面即使带 preview=false 也只允许触发只读扫描。
+        if set(payload) - {"preview"}:
+            return {"success": False, "message": "扫描只使用已配置的媒体目录"}
+        return plugin.request_scan()
+
+    def results(response: Response, page: int = 1, size: int = 30, state: str = "", q: str = ""):
+        response.headers["Cache-Control"] = "no-store, private"
+        return plugin.results(page, size, state, q)
+
+    def fill(payload: dict):
+        return plugin.request_fill(payload)
 
     return [
         {
@@ -34,6 +44,8 @@ def routes(plugin):
         for path, method, endpoint, name in (
             ("/status", "GET", status, "智能补刮运行状态与近期日志"),
             ("/defaults", "GET", defaults, "智能补刮配置选项"),
-            ("/scan", "POST", scan, "按当前已保存配置执行目录补漏"),
+            ("/scan", "POST", scan, "只读扫描缺失项"),
+            ("/results", "GET", results, "分页查询手动扫描结果"),
+            ("/fill", "POST", fill, "按扫描结果补刮指定文件"),
         )
     ]

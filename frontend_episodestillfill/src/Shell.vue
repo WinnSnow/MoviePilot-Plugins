@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
-import { root, stamp, duration, unwrap, type Api } from './types'
+import { root, stamp, duration, unwrap, type Api, type Fill } from './types'
 import { useStatus } from './useStatus'
 import Progress from './Progress.vue'
+import Results from './Results.vue'
 import './panel.css'
 
 const props = defineProps<{ api: Api; settings?: boolean; showSwitch?: boolean }>()
@@ -13,29 +14,52 @@ const filter = ref('全部')
 const query = ref('')
 const starting = ref(false)
 const notice = ref('')
+const body = ref<HTMLElement>()
+const showResults = ref(false)
+const pendingScan = ref('')
+const busy = computed(() => starting.value || running.value || !!fault.value)
+function selectPage(results: boolean) {
+  showResults.value = results
+  notice.value = ''
+  if (body.value) body.value.scrollTop = 0
+}
+watch([pendingScan, () => s.value?.results], ([id, summary]) => {
+  if (id && summary?.scan_id === id && summary.complete) {
+    pendingScan.value = ''
+    selectPage(true)
+  }
+})
 const scope: Record<string,string> = {episode:'仅单集补图', images:'仅图片', all:'图片与 NFO'}
 const health = computed(() => fault.value ? '连接失败' : !s.value ? '连接中' : !s.value.enabled
   ? (s.value.error ? '配置异常' : '未启用') : running.value ? '运行中' : s.value.queued ? '等待复查' : '待机中')
 const logs = computed(() => {
   const term = query.value.trim().toLowerCase()
-  return (s.value?.logs || []).filter(row => {
+  return (s.value?.logs || []).map(row => row.kind === '预览' ? {...row,kind:'可补'} : row).filter(row => {
     if (filter.value === '需关注' ? ['success','info'].includes(row.level)
       : filter.value !== '全部' && filter.value !== row.kind) return false
     return !term || (row.kind + ' ' + row.message).toLowerCase().includes(term)
   }).reverse()
 })
-async function scan() {
-  if (starting.value || running.value || !s.value?.enabled || fault.value) return
-  const preview = s.value.preview
-  if (!preview && !window.confirm('按已保存的配置检查全部目标，只写入缺失文件。确认开始补漏？')) return
+function scan() {
+  if (s.value?.results?.ready && !window.confirm('重新扫描将替换当前清单和勾选记录。扫描只检查，不写入媒体文件。继续吗？')) return
+  void start()
+}
+async function start(fill?: Fill) {
+  if (busy.value || !s.value?.enabled) return
   starting.value = true
   notice.value = ''
   try {
-    const result = unwrap<{success: boolean; message: string}>(await props.api.post(root + '/scan', {preview}))
+    const result = unwrap<{success: boolean; message: string; scan_id?: string}>(
+      await props.api.post(root + (fill ? '/fill' : '/scan'), fill || {}))
     if (!result?.success) notice.value = result?.message || '任务未启动，请刷新状态。'
+    else if (!fill) {
+      pendingScan.value = result.scan_id || ''
+      selectPage(false)
+    }
   } catch {
     notice.value = '未收到任务响应，请先刷新查看运行状态。'
   } finally {
+    if (body.value) body.value.scrollTop = 0
     await refresh()
     starting.value = false
   }
@@ -59,7 +83,7 @@ async function scan() {
       </button>
       <button type="button" class="esf-btn icon" aria-label="关闭" @click="$emit('close')"><Icon name="close"/></button>
     </header>
-    <div class="esf-body">
+    <div ref="body" class="esf-body">
       <div v-if="fault || notice || (settings && s?.error)" role="alert" class="esf-alert">
         {{ fault || notice || s?.error }}
         <button v-if="notice && !fault" type="button" class="esf-btn icon" aria-label="关闭提醒" @click="notice=''"><Icon name="close"/></button>
@@ -69,27 +93,52 @@ async function scan() {
         <slot/>
       </template>
       <template v-else-if="s">
+        <nav class="esf-pages esf-row" aria-label="补刮面板">
+          <div class="esf-tabs">
+            <button type="button" :aria-pressed="!showResults" @click="selectPage(false)">运行概览</button>
+            <button type="button" :aria-pressed="showResults" @click="selectPage(true)">
+              扫描结果 <b v-if="s.results">{{ s.results.ready }}</b>
+            </button>
+          </div>
+          <div v-if="s.enabled && (!showResults || s.results)" class="esf-start">
+            <small>扫描只检查，不写文件</small>
+            <button type="button" class="esf-btn primary" :disabled="busy" @click="scan">
+              <Icon name="search"/>{{ running || starting ? '任务进行中' : s.results ? '重新扫描' : '开始扫描' }}
+            </button>
+          </div>
+        </nav>
+        <div v-show="showResults">
+          <div v-if="running && s.batch" class="esf-now" role="status">
+            <span>{{ s.batch.source }} · {{ s.batch.action }}　{{ s.batch.current }}</span>
+            <b>{{ s.batch.processed }} / {{ s.batch.total }}</b>
+          </div>
+          <div v-else-if="s.batch?.source === '按结果补刮' && s.results" :class="s.batch.error ? 'esf-alert' : 'esf-now'" role="status">
+            {{ s.batch.error || '本次补刮完成' }} · 已补 {{ s.batch.counts.saved || 0 }} 项
+            <span v-if="s.batch.notified || s.batch.pending">Jellyfin 已受理 {{ s.batch.notified }}，待重试 {{ s.batch.pending }}</span>
+          </div>
+          <Results :api="api" :active="showResults" :enabled="s.enabled" :busy="busy"
+                   :summary="s.results" @scan="scan" @fill="start"/>
+        </div>
+        <div v-show="!showResults">
         <div class="esf-grid">
           <section class="esf-box">
             <div class="esf-row esf-heading">
-              <h3><Icon name="pulse"/>刮削进度</h3>
-              <button v-if="s.enabled" type="button" class="esf-btn primary" :disabled="starting || running || !!fault" @click="scan">
-                <Icon name="play"/>{{ running || starting ? '任务进行中' : s.preview ? '立即预览' : '立即补漏' }}
-              </button>
-              <button v-else-if="showSwitch !== false" type="button" class="esf-btn primary" @click="$emit('switch')">打开配置</button>
+              <h3><Icon name="pulse"/>任务进度</h3>
+              <button v-if="s.enabled && s.results" type="button" class="esf-btn" @click="selectPage(true)">查看结果 · {{ s.results.ready }} 项可补</button>
+              <button v-else-if="!s.enabled && showSwitch !== false" type="button" class="esf-btn primary" @click="$emit('switch')">打开配置</button>
             </div>
             <Progress :state="s"/>
           </section>
           <section class="esf-box">
             <div class="esf-row esf-heading">
               <h3><Icon name="monitor"/>监控与队列</h3>
-              <span class="esf-tag">{{ !s.enabled ? '未启用' : s.preview ? '仅预览' : '仅补缺失' }}</span>
+              <span class="esf-tag">{{ !s.enabled ? '未启用' : s.preview ? '自动补刮已关' : '自动补刮已开' }}</span>
             </div>
             <dl class="esf-facts">
               <div><dt>目录监控</dt><dd :class="{warn:/失败|不可用|缺少/.test(s.watcher)}">{{ s.watcher }}</dd></div>
               <div><dt>补刮范围</dt><dd>{{ scope[s.scope] || '—' }}{{ s.roots ? ' · ' + s.roots + ' 个目标' : '' }}</dd></div>
               <div><dt>MP 事件</dt><dd>{{ s.auto ? '已开启' : '关闭' }}{{ s.delay ? ' · 等待 ' + s.delay + ' 秒' : '' }}</dd></div>
-              <div><dt>目录补漏</dt><dd>{{ s.hours ? '每 ' + s.hours + ' 小时' : '—' }}</dd></div>
+              <div><dt>定时检查</dt><dd>{{ s.hours ? '每 ' + s.hours + ' 小时' : '—' }}</dd></div>
               <div><dt>Jellyfin</dt><dd>{{ s.server || '未配置' }}</dd></div>
             </dl>
             <div class="esf-queue">
@@ -105,7 +154,7 @@ async function scan() {
           </div>
           <div class="esf-row esf-filters">
             <div>
-              <button type="button" v-for="tab in ['全部','已补','预览','需关注','Jellyfin']" :key="tab"
+              <button type="button" v-for="tab in ['全部','已补','可补','需关注','Jellyfin']" :key="tab"
                       :aria-pressed="filter === tab" @click="filter=tab">{{ tab }}</button>
             </div>
             <span>{{ fault ? '上次同步' : '更新于' }} {{ stamp(s.time) }}</span>
@@ -119,6 +168,7 @@ async function scan() {
           </ol>
           <div v-else class="esf-empty">{{ s.logs.length ? '没有匹配的运行记录' : '暂无运行记录' }}</div>
         </section>
+        </div>
       </template>
       <p v-else-if="!fault" class="esf-empty">正在读取运行状态…</p>
     </div>

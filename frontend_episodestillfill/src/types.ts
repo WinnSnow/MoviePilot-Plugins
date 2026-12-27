@@ -20,11 +20,17 @@ export type Batch = {
   counts: Record<string, number>; notified: number; pending: number; error: string
 }
 
+export type ResultSummary = {
+  scan_id: string; created: number; total: number; ready: number; saved: number;
+  revision: number; complete: boolean; error: string
+}
+export type Fill = {scan_id: string} & ({ids: number[]} | {all: true})
+
 export type Status = {
   version: string; time: number; enabled: boolean; error: string; preview: boolean;
   scope: string; watcher: string; roots: number; auto: boolean; hours: number; delay: number;
   server: string; queued: number; retries: number; next: string; wait: number;
-  batch: Batch | null; logs: Entry[]
+  batch: Batch | null; logs: Entry[]; results: ResultSummary | null
 }
 
 export const root = 'plugin/EpisodeStillFill'

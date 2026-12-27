@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, current_thread
+from threading import Event, Thread, current_thread
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -435,7 +435,7 @@ class PluginTests(unittest.TestCase):
 
     @contextmanager
     def _paused_scan(self, operation):
-        """以真实面板线程运行，暂停首个 TMDB 操作，在任务未完成时读取状态。"""
+        """以后台目录任务运行，暂停首个 TMDB 操作，在任务未完成时读取状态。"""
         entered, release = Event(), Event()
         worker = None
 
@@ -449,7 +449,7 @@ class PluginTests(unittest.TestCase):
 
         operation.side_effect = wait_for_panel
         try:
-            self.assertTrue(self.plugin.request_scan(preview=False)["success"])
+            Thread(target=self.plugin.scan, daemon=True).start()
             self.assertTrue(entered.wait(3))
             yield self.plugin.status()["batch"]
         finally:
@@ -484,19 +484,17 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(final["current"], "")
         self.assertEqual(live["counts"]["saved"], 1, "旧快照不应被后续写入修改")
 
-    def test_panel_scan_guards_mode_and_serializes_with_scheduler(self):
-        self.assertFalse(self.plugin.request_scan(preview=True)["success"])
-        self.assertFalse(self.plugin.request_scan(preview=None)["success"])
+    def test_panel_scan_serializes_with_scheduler(self):
         with self._paused_scan(self.lookup) as live:
             self.assertEqual(live["current"], self.video.name)
             self.assertEqual(live["action"], "单集剧照")
-            self.assertFalse(self.plugin.request_scan(preview=False)["success"])
+            self.assertFalse(self.plugin.request_scan()["success"])
             self.plugin.scan()
             self.lookup.assert_called_once()
         self.assertTrue(self.jpg.is_file())
         self.jf.post_data.assert_called_once()
         self.plugin.init_plugin(None)
-        self.assertFalse(self.plugin.request_scan(preview=False)["success"])
+        self.assertFalse(self.plugin.request_scan()["success"])
 
     def test_panel_reload_while_scraping_drops_old_result(self):
         with self._paused_scan(self.lookup):
@@ -652,11 +650,11 @@ class PluginTests(unittest.TestCase):
         }
         with patch.dict("sys.modules", modules):
             routes = {route["path"]: route for route in self.plugin.get_api()}
-        self.assertEqual(set(routes), {"/status", "/defaults", "/scan"})
+        self.assertEqual(set(routes), {"/status", "/defaults", "/scan", "/results", "/fill"})
         for path, route in routes.items():
             self.assertEqual(route["auth"], "bear")
             self.assertFalse(route.get("allow_anonymous"))
-            self.assertEqual(route["methods"], ["POST" if path == "/scan" else "GET"])
+            self.assertEqual(route["methods"], ["POST" if path in ("/scan", "/fill") else "GET"])
             guard = route["dependencies"][0].dependency
             self.assertIs(guard.__defaults__[0].dependency, admin)
             for active, superuser in ((True, False), (False, True)):
@@ -672,8 +670,12 @@ class PluginTests(unittest.TestCase):
         scan = routes["/scan"]["endpoint"]
         self.assertFalse(scan({"paths": "/override"})["success"])
         with patch.object(self.plugin, "request_scan") as request:
-            scan({"preview": False, "paths": "/override", "server": "other"})
-            request.assert_called_once_with(False)
+            scan({"preview": False})
+            request.assert_called_once_with()
+        response = NS(headers={})
+        self.assertIsNone(routes["/results"]["endpoint"](response)["summary"])
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertFalse(routes["/fill"]["endpoint"]({"all": True})["success"])
 
     def test_panel_incomplete_persistence_never_locks_new_run(self):
         for value in (

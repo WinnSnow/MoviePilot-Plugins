@@ -19,7 +19,9 @@ async function load() {
     // MP 2.12 可能仅返回旧配置，而不是与当前默认值合并的结果。
     const defaults = unwrap<Config>(await props.api.get(root + '/defaults'))
     if (!Array.isArray(defaults?._libraries) || !Array.isArray(defaults?._servers)) throw Error()
-    initial.value = {...defaults, ...saved}
+    const legacy = saved && Object.keys(saved).length && !('scope' in saved)
+      ? {scope:'episode', watch:'off', respect:false} : {}
+    initial.value = {...defaults, ...legacy, ...saved}
   } catch { fault.value = true }
 }
 onMounted(() => {

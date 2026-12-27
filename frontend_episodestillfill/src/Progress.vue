@@ -12,13 +12,13 @@ const title = computed(() => {
   const b = batch.value
   if (!props.state.enabled) return props.state.error ? '配置需要调整' : '插件未启用'
   if (!b) return props.state.queued ? '等待复查' : '等待首次任务'
-  return {discover: '正在统计视频', scrape: '正在检查', refresh: '正在通知 Jellyfin', done: '上次任务已完成', error: '上次任务中断'}[b.phase]
+  return {discover: '正在统计视频', scrape: b.preview ? '正在扫描' : '正在补刮', refresh: '正在通知 Jellyfin', done: '上次任务已完成', error: '上次任务中断'}[b.phase]
 })
 const counters = computed(() => {
   const c = batch.value?.counts || {}
   return [
     { label: '无需补刮', value: (c.complete || 0) + (c.exists || 0) },
-    { label: (batch.value?.preview ?? props.state.preview) ? '预览可补' : '已补文件',
+    { label: (batch.value?.preview ?? true) ? '扫描可补' : '已补文件',
       value: c.preview || c.saved || 0, color: 'success' },
     { label: '源端暂缺', value: c.missing || 0, color: 'warn' },
     { label: '跳过 / 失败', value: (c.skip || 0) + (c.error || 0), color: 'error' },
@@ -29,7 +29,7 @@ const counters = computed(() => {
 <template>
   <div class="esf-progress">
     <div class="esf-row esf-sub">
-      <span>{{ batch?.source || '目录补漏' }} · {{ (batch?.preview ?? state.preview) ? '仅预览' : '仅补缺失' }}</span>
+      <span>{{ batch?.source || '手动扫描' }} · {{ (batch?.preview ?? true) ? '只读检查' : '仅补缺失' }}</span>
       <span v-if="batch">{{ batch.finished ? stamp(batch.finished, true) : '已用 ' + duration(state.time - batch.started) }}</span>
     </div>
     <div class="esf-row esf-focus">

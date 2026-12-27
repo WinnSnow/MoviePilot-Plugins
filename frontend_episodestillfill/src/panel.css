@@ -123,3 +123,18 @@
   .esf-focus strong { font-size:16px }
   .esf-focus b { font-size:20px }
 }
+.esf .esf-pages { margin-bottom:16px; flex-wrap:wrap }
+.esf-tabs, .esf-start { display:flex; align-items:center; gap:10px }
+.esf-tabs { gap:3px; padding:3px; border-radius:10px; background:var(--surface); border:1px solid var(--line) }
+.esf-tabs button { padding:6px 13px; border-radius:7px; border:0; background:transparent; color:var(--muted); font-size:13px; font-weight:600 }
+.esf-tabs button[aria-pressed=true] { color:var(--brand); background:var(--tint) }
+.esf-tabs b { margin-left:3px; font-weight:600; font-size:12px }
+.esf-start small { font-size:12px; color:var(--muted) }
+.esf .esf-btn.primary svg { fill:none }
+.esf-now b { flex:none }
+@container esf (max-width:560px) {
+  .esf-start small { display:none }
+  .esf-tabs button { padding:6px 7px; font-size:12px }
+  .esf .esf-pages { gap:5px; margin-bottom:10px }
+  .esf-start .esf-btn { padding-inline:8px; font-size:12px }
+}

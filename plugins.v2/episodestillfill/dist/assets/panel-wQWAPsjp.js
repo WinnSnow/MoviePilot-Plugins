@@ -151,14 +151,14 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
       const b = batch.value;
       if (!props.state.enabled) return props.state.error ? "配置需要调整" : "插件未启用";
       if (!b) return props.state.queued ? "等待复查" : "等待首次任务";
-      return { discover: "正在统计视频", scrape: "正在检查", refresh: "正在通知 Jellyfin", done: "上次任务已完成", error: "上次任务中断" }[b.phase];
+      return { discover: "正在统计视频", scrape: b.preview ? "正在扫描" : "正在补刮", refresh: "正在通知 Jellyfin", done: "上次任务已完成", error: "上次任务中断" }[b.phase];
     });
     const counters = computed(() => {
       const c = batch.value?.counts || {};
       return [
         { label: "无需补刮", value: (c.complete || 0) + (c.exists || 0) },
         {
-          label: batch.value?.preview ?? props.state.preview ? "预览可补" : "已补文件",
+          label: batch.value?.preview ?? true ? "扫描可补" : "已补文件",
           value: c.preview || c.saved || 0,
           color: "success"
         },
@@ -169,7 +169,7 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
     return (_ctx, _cache) => {
       return _openBlock(), _createElementBlock("div", _hoisted_1, [
         _createElementVNode("div", _hoisted_2, [
-          _createElementVNode("span", null, _toDisplayString(batch.value?.source || "目录补漏") + " · " + _toDisplayString(batch.value?.preview ?? __props.state.preview ? "仅预览" : "仅补缺失"), 1),
+          _createElementVNode("span", null, _toDisplayString(batch.value?.source || "手动扫描") + " · " + _toDisplayString(batch.value?.preview ?? true ? "只读检查" : "仅补缺失"), 1),
           batch.value ? (_openBlock(), _createElementBlock("span", _hoisted_3, _toDisplayString(batch.value.finished ? _unref(stamp)(batch.value.finished, true) : "已用 " + _unref(duration)(__props.state.time - batch.value.started)), 1)) : _createCommentVNode("", true)
         ]),
         _createElementVNode("div", _hoisted_4, [

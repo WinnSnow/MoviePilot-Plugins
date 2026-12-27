@@ -1,6 +1,6 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { b as unwrap, r as root } from './panel-C7HuKUyk.js';
-import { _ as _sfc_main$2 } from './Shell.vue_vue_type_script_setup_true_lang-oOttO5aO.js';
+import { b as unwrap, r as root } from './panel-wQWAPsjp.js';
+import { a as _export_sfc, _ as _sfc_main$2 } from './Shell.vue_vue_type_script_setup_true_lang-BzCxrr4Y.js';
 
 const {defineComponent:_defineComponent$1} = await importShared('vue');
 
@@ -109,16 +109,18 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           _createElementVNode$1("label", _hoisted_3, [
             _withDirectives(_createElementVNode$1("input", {
               "onUpdate:modelValue": _cache[1] || (_cache[1] = ($event) => model.preview = $event),
+              "true-value": false,
+              "false-value": true,
               type: "checkbox",
               role: "switch"
             }, null, 512), [
               [_vModelCheckbox, model.preview]
             ]),
             _createElementVNode$1("span", null, [
-              _cache[15] || (_cache[15] = _createTextVNode$1("仅预览", -1)),
+              _cache[15] || (_cache[15] = _createTextVNode$1("自动补刮", -1)),
               _createElementVNode$1("small", {
                 class: _normalizeClass({ warn: !model.preview })
-              }, _toDisplayString(model.preview ? "检查可补项目，不写文件、不发通知。" : "将写入缺失文件，保留已有图片和 NFO。"), 3)
+              }, _toDisplayString(model.preview ? "后台只检查并记日志。仍可在扫描结果中手动补刮。" : "入库复查和定时检查会自动写入缺失文件。手动扫描始终只读。"), 3)
             ])
           ])
         ]),
@@ -294,7 +296,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
           ])
         ]),
         _createElementVNode$1("footer", null, [
-          error.value ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_20, _toDisplayString(error.value), 1)) : (_openBlock$1(), _createElementBlock$1("small", _hoisted_21, "保存会重载插件，清空等待复查的队列。")),
+          error.value ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_20, _toDisplayString(error.value), 1)) : (_openBlock$1(), _createElementBlock$1("small", _hoisted_21, "保存会重载插件，清空扫描结果及待复查队列。")),
           _cache[32] || (_cache[32] = _createElementVNode$1("button", {
             class: "esf-btn primary",
             type: "submit"
@@ -305,15 +307,7 @@ const _sfc_main$1 = /* @__PURE__ */ _defineComponent$1({
   }
 });
 
-const _export_sfc = (sfc, props) => {
-  const target = sfc.__vccOpts || sfc;
-  for (const [key, val] of props) {
-    target[key] = val;
-  }
-  return target;
-};
-
-const Settings = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-f86e4b86"]]);
+const Settings = /* @__PURE__ */ _export_sfc(_sfc_main$1, [["__scopeId", "data-v-17761c08"]]);
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
@@ -351,7 +345,8 @@ const _sfc_main = /* @__PURE__ */ _defineComponent({
       try {
         const defaults = unwrap(await props.api.get(root + "/defaults"));
         if (!Array.isArray(defaults?._libraries) || !Array.isArray(defaults?._servers)) throw Error();
-        initial.value = { ...defaults, ...saved };
+        const legacy = saved && Object.keys(saved).length && !("scope" in saved) ? { scope: "episode", watch: "off", respect: false } : {};
+        initial.value = { ...defaults, ...legacy, ...saved };
       } catch {
         fault.value = true;
       }

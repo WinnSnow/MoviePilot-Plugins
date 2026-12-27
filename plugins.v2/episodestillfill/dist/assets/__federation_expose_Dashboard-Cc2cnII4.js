@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { u as useStatus, _ as _sfc_main$1, a as _sfc_main$2 } from './panel-C7HuKUyk.js';
+import { u as useStatus, _ as _sfc_main$1, a as _sfc_main$2 } from './panel-wQWAPsjp.js';
 
 const {defineComponent:_defineComponent} = await importShared('vue');
 
