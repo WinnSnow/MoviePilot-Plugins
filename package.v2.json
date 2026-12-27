@@ -21,15 +21,16 @@
   },
   "EpisodeStillFill": {
     "name": "TMDB 智能补刮",
-    "description": "监控媒体库，等 MP 刮削后只补缺失的电影和电视剧海报、背景图、季海报、单集图及 NFO，按路径通知 Jellyfin。",
+    "description": "监控媒体库，等 MP 刮削后只补缺失的电影、剧集图片与 NFO，按路径通知 Jellyfin。实时查看当前影片、进度和日志。",
     "labels": "刮削,媒体库",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "icon": "scraper.png",
     "author": "WinnSnow",
     "level": 1,
     "v3": false,
     "system_version": ">=2.12.0,<3",
     "history": {
+      "v1.2.0": "新增实时运行面板和首页进度卡片，可查看当前影片、补刮项目、视频进度、复查队列、Jellyfin 通知和近期日志，支持一键预览或补漏。",
       "v1.1.0": "升级为 TMDB 智能补刮。新增电影与剧、季、集分项补图及缺失 NFO、目录监控、静默复查和延迟重试。旧配置保持仅单集补图，在配置中选择新范围及监控模式即可启用。",
       "v1.0.0": "单集详情和图片列表双重查图，支持预览、入库补图、定时补漏和 Jellyfin 路径刷新。"
     }

@@ -53,8 +53,9 @@ def _title(value) -> str:
 class HostRules:
     """MP 接口隔离层：插件负责范围和独占创建，宿主只决定哪些项需要补。"""
 
-    def __init__(self, logger, respect: bool):
+    def __init__(self, logger, respect: bool, report=None):
         self._logger = logger
+        self._report = report
         self._warned = set()
         self._policies = None
         self._roots = []
@@ -98,6 +99,8 @@ class HostRules:
         if action not in self._warned:
             self._warned.add(action)
             self._logger.warning(f"MP {action}：{type(err).__name__}")
+            if self._report:
+                self._report("策略", f"MP {action}：{type(err).__name__}", "warn")
 
     def allowed(self, video: Path, kind: str, field: str) -> bool:
         """遵循最具体的本地库目录及分项策略；覆盖策略仍只补缺失。"""

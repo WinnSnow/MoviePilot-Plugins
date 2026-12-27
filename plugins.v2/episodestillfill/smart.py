@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import nfo
+from .activity import item_name, reason
 from .core import Episode, Skip, episode_numbers, jpeg, publish, read_nfo, tmdb_id
 
 _ART = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
@@ -117,11 +118,12 @@ def _tv_targets(video, root, season, shared, separate_season):
 class MissingFiles:
     """一批文件的本地目录快照、共享目标去重和 TMDB 单项补漏。"""
 
-    def __init__(self, cfg, client, rules, logger):
+    def __init__(self, cfg, client, rules, logger, activity=None):
         self.cfg = cfg
         self.client = client
         self.rules = rules
         self.logger = logger
+        self.activity = activity
         self.listing = lru_cache(maxsize=24)(_listing)
         self.shared_nfo = lru_cache(maxsize=24)(_read_version)
         self.done = set()
@@ -172,11 +174,7 @@ class MissingFiles:
                 if declared and declared.strip().lstrip("0") != str(season).lstrip("0"):
                     raise Skip("season.nfo 与目录季号不一致")
             root = folder.parent if season_dir is not None else folder
-            if (
-                season_dir is None
-                and "tvshow.nfo" not in files
-                and (folder.parent / "tvshow.nfo").is_file()
-            ):
+            if season_dir is None and "tvshow.nfo" not in files and (folder.parent / "tvshow.nfo").is_file():
                 root = folder.parent
             # 只配置季目录时，读取上层剧信息但不向上写入。单视频只补本集。
             # 多剧平铺时，仅凭一集的历史记录不足以判定整个上级目录属于该剧。
@@ -212,6 +210,8 @@ class MissingFiles:
             )
         inferred = not media_id
         if inferred:
+            if self.activity:
+                self.activity.update(action="查询整理记录与 MP 识别结果")
             resolved = self.rules.history(video) or self.rules.recognize(video)
             if not resolved or resolved[0] != kind:
                 raise Skip("未确认 TMDB 身份，请检查 NFO、整理记录或目录的 {tmdb-数字} 标签")
@@ -227,6 +227,8 @@ class MissingFiles:
                 grouped or inferred or self.cfg.strict or any(t.kind == "episode" for t in missing)
             ):
                 # 在写入共享文件前验证，不能仅跳过串集的缩略图却继续创建错误的剧/季元数据。
+                if self.activity:
+                    self.activity.update(action="核对 TMDB 单集 ID")
                 self.client.episode_detail(episode)
             if grouped:
                 # 非标准组的季号即使碰巧相同也未必对应同一季。
@@ -252,6 +254,8 @@ class MissingFiles:
         )
         if not path:
             return None
+        if self.activity and not self.cfg.preview:
+            self.activity.update(action=f"下载{item_name(target)}")
         return b"" if self.cfg.preview else jpeg(self.client.download(path))
 
     def process(self, video, hint, media_id, grouped, cancelled, on_write):
@@ -259,6 +263,8 @@ class MissingFiles:
         for target, identity, episode in self._plan(video, hint, media_id, grouped):
             if cancelled():
                 return
+            if self.activity:
+                self.activity.target(target)
             try:
                 data = self._fetch(target, identity, episode)
                 if data is None:
@@ -277,6 +283,8 @@ class MissingFiles:
                 result = "exists"
             except (Skip, OSError) as err:
                 self.logger.warning(f"跳过 {target.path}：{err}")
+                if self.activity:
+                    self.activity.log("跳过", f"{video.name} · {item_name(target)}：{reason(err)}", "warn")
                 result = "skip"
             self.done.add(target.path)
             yield result, target

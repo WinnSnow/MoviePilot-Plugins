@@ -35,12 +35,14 @@ class DirectoryWatcher:
         logger,
         *,
         ignore=None,
+        report=None,
     ):
         self._extensions = extensions
         self._mode = mode
         self._callback = callback
         self._logger = logger
         self._ignore = ignore
+        self._report = report
         self._stop = threading.Event()
         self._threads = []
         self._scopes = {}
@@ -80,12 +82,19 @@ class DirectoryWatcher:
                 worker.join(timeout=max(0, deadline - time.monotonic()))
         self._threads.clear()
 
+    def _state(self, root, state, level="info"):
+        if self._states[root] == state:
+            return
+        self._states[root] = state
+        if self._report:
+            self._report("监控", f"{root.name} · {state}", level)
+
     def _run(self, root, files):
         """监听失效时降级轮询，挂载暂不可用时等待重试。"""
         try:
             from watchfiles import watch
         except (ImportError, OSError):
-            self._states[root] = "缺少 watchfiles，仅定时补漏"
+            self._state(root, "缺少 watchfiles，仅定时补漏", "warn")
             self._logger.warning("未加载 watchfiles，保留定时补漏和 MP 入库事件")
             return
         poll = self._mode == "poll" or _network(root)
@@ -107,16 +116,17 @@ class DirectoryWatcher:
                 ):
                     if self._stop.is_set():
                         return
-                    self._states[root] = "轮询中" if poll else "监听中"
+                    self._state(root, "轮询中" if poll else "监听中")
                     if changes:
                         self._dispatch(root, files, ((change.name, Path(path)) for change, path in changes))
                 return
             except (OSError, RuntimeError, ValueError) as err:
                 if not poll and not isinstance(err, FileNotFoundError):
                     self._logger.warning(f"目录监听失败，切换轮询：{root}，{err}")
+                    self._state(root, "监听失败，切换轮询", "warn")
                     poll = True
                     continue
-                self._states[root] = "目录不可用，等待重试"
+                self._state(root, "目录不可用，等待重试", "warn")
                 self._logger.warning(f"目录监听异常，60 秒后重试：{root}，{err}")
                 self._stop.wait(60)
 

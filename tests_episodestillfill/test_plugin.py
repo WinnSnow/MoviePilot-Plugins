@@ -3,9 +3,11 @@
 import json
 import sys
 import unittest
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, current_thread
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -430,3 +432,276 @@ class PluginTests(unittest.TestCase):
             time.sleep(0.65)
             self.assertFalse(self.plugin._queue)
             self.jf.post_data.assert_called_once()
+
+    @contextmanager
+    def _paused_scan(self, operation):
+        """以真实面板线程运行，暂停首个 TMDB 操作，在任务未完成时读取状态。"""
+        entered, release = Event(), Event()
+        worker = None
+
+        def wait_for_panel(*args, **kwargs):
+            nonlocal worker
+            worker = current_thread()
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("面板未及时读取状态")
+            return operation.return_value
+
+        operation.side_effect = wait_for_panel
+        try:
+            self.assertTrue(self.plugin.request_scan(preview=False)["success"])
+            self.assertTrue(entered.wait(3))
+            yield self.plugin.status()["batch"]
+        finally:
+            release.set()
+            if worker:
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+            operation.side_effect = None
+
+    def test_panel_current_smart_target_and_separate_item_counts(self):
+        folder = self.root.with_name("示例电影 (2026) {tmdb-77}")
+        folder.mkdir()
+        movie = folder / "示例电影.mkv"
+        movie.touch()
+        self.plugin.init_plugin(self.config | {"scope": "all", "paths": str(folder)})
+        detail = {"id": 77, "title": "示例电影", "poster_path": "/p.jpg", "backdrop_path": "/b.jpg"}
+        with (
+            patch("episodestillfill.TmdbClient._get", return_value=detail),
+            self._paused_scan(self.download) as live,
+        ):
+            self.assertEqual(live["phase"], "scrape")
+            self.assertEqual(live["current"], movie.name)
+            self.assertIn("电影海报", live["action"])
+            self.assertEqual((live["processed"], live["total"]), (0, 1))
+            self.assertEqual(live["counts"]["saved"], 1)
+            self.assertTrue(movie.with_suffix(".nfo").is_file())
+        final = self.plugin.status()["batch"]
+        self.assertEqual(final["phase"], "done")
+        self.assertEqual((final["processed"], final["total"]), (1, 1))
+        self.assertEqual(final["counts"]["saved"], 3)
+        self.assertEqual(final["notified"], 1)
+        self.assertEqual(final["current"], "")
+        self.assertEqual(live["counts"]["saved"], 1, "旧快照不应被后续写入修改")
+
+    def test_panel_scan_guards_mode_and_serializes_with_scheduler(self):
+        self.assertFalse(self.plugin.request_scan(preview=True)["success"])
+        self.assertFalse(self.plugin.request_scan(preview=None)["success"])
+        with self._paused_scan(self.lookup) as live:
+            self.assertEqual(live["current"], self.video.name)
+            self.assertEqual(live["action"], "单集剧照")
+            self.assertFalse(self.plugin.request_scan(preview=False)["success"])
+            self.plugin.scan()
+            self.lookup.assert_called_once()
+        self.assertTrue(self.jpg.is_file())
+        self.jf.post_data.assert_called_once()
+        self.plugin.init_plugin(None)
+        self.assertFalse(self.plugin.request_scan(preview=False)["success"])
+
+    def test_panel_reload_while_scraping_drops_old_result(self):
+        with self._paused_scan(self.lookup):
+            self.plugin.init_plugin(self.config | {"preview": True})
+            self.assertIsNone(self.plugin.status()["batch"])
+        self.assertIsNone(self.plugin.status()["batch"])
+        self.assertIsNone(self.plugin.get_data("panel_v1"))
+        self.assertFalse(self.jpg.exists())
+        self.jf.post_data.assert_not_called()
+        self.plugin.scan()
+        self.assertEqual(self.plugin.status()["batch"]["counts"], {"preview": 1})
+
+    @patch("episodestillfill.time.monotonic", return_value=1000)
+    def test_panel_stop_batch_keeps_partial_progress_and_retries(self, clock):
+        from episodestillfill import StopBatch
+
+        other = self.video.with_name("示例剧 - S01E174.mkv")
+        other.touch()
+        self._mp_event(self.video)
+        self._mp_event(other)
+        self.lookup.side_effect = ["/i.jpg", StopBatch("TMDB 接口 HTTP 429")]
+        clock.return_value = 1120
+        self.plugin.process_pending()
+        status = self.plugin.status()
+        batch = status["batch"]
+        self.assertEqual(batch["phase"], "error")
+        self.assertEqual((batch["processed"], batch["total"]), (1, 2))
+        self.assertEqual(batch["counts"], {"saved": 1, "error": 1})
+        self.assertEqual(batch["current"], "")
+        self.assertIn("429", batch["error"])
+        self.assertEqual((status["queued"], status["retries"]), (1, 1))
+        self.assertEqual(status["next"], other.name)
+        self.assertEqual(status["wait"], 900)
+        self.assertEqual(status["logs"][-1]["level"], "error")
+
+    def test_panel_preview_persists_completed_batch_without_replaying_task(self):
+        self.plugin.init_plugin(self.config | {"preview": True})
+        self.plugin.scan()
+        before = self.plugin.status()
+        self.assertTrue(before["batch"]["preview"])
+        self.assertEqual(before["batch"]["counts"], {"preview": 1})
+        self.assertFalse(self.jpg.exists())
+        self.jf.post_data.assert_not_called()
+        self.plugin.init_plugin(self.config)
+        after = self.plugin.status()
+        self.assertFalse(after["preview"])
+        self.assertEqual(after["batch"], before["batch"])
+        self.assertIn(before["logs"][-1], after["logs"])
+        self.assertGreater(after["logs"][-1]["id"], before["logs"][-1]["id"])
+        self.assertEqual(self.plugin.status(logs=False)["logs"], [])
+        self.lookup.assert_called_once()
+
+    def test_panel_empty_library_and_invalid_settings(self):
+        empty = self.root / "空目录"
+        empty.mkdir()
+        self.plugin.init_plugin(self.config | {"paths": str(empty)})
+        self.plugin.scan()
+        batch = self.plugin.status()["batch"]
+        self.assertEqual((batch["phase"], batch["processed"], batch["total"]), ("done", 0, 0))
+        self.assertIsNotNone(batch["finished"])
+        self.lookup.assert_not_called()
+        self.plugin.init_plugin(self.config | {"paths": "/"})
+        status = self.plugin.status()
+        self.assertFalse(status["enabled"])
+        self.assertTrue(status["error"])
+        self.assertEqual(status["logs"][-1]["level"], "error")
+
+    def test_panel_discovery_precedes_processing_and_reads_memory_only(self):
+        other = self.video.with_name("示例剧 - S01E174.mkv")
+        other.touch()
+        snapshots = []
+        walk = self.plugin._videos
+
+        def discovering(cfg, activity):
+            for path in walk(cfg, activity):
+                yield path
+                snapshots.append(self.plugin.status(logs=False)["batch"])
+
+        with patch.object(self.plugin, "_videos", side_effect=discovering) as scan:
+            self.plugin.scan()
+            with patch.object(self.plugin, "get_data", side_effect=AssertionError("轮询访问数据库")):
+                final = self.plugin.status()["batch"]
+            scan.assert_called_once()
+        self.assertEqual([s["total"] for s in snapshots], [1, 2])
+        self.assertTrue(all(s["phase"] == "discover" and not s["processed"] for s in snapshots))
+        self.assertEqual((final["processed"], final["total"]), (2, 2))
+
+    def test_panel_bounded_logs_strip_sensitive_data_before_persistence(self):
+        from episodestillfill.activity import LIMIT
+
+        for index in range(LIMIT + 1):
+            self._mp_event(self.video.with_name(f"待处理-{index}.mkv"))
+        private = self.video.with_name("剧集 token=secret-file.mkv")
+        self._mp_event(private)
+        self.lookup.side_effect = RuntimeError("https://private.invalid/?apikey=secret-key")
+        self.plugin.scan()
+        status = self.plugin.status()
+        self.assertEqual(status["batch"]["phase"], "error")
+        self.assertEqual(len(status["logs"]), LIMIT)
+        self.assertIn("已隐藏", json.dumps(status["logs"], ensure_ascii=False))
+        for snapshot in (status, self.plugin.get_data("panel_v1")):
+            raw = json.dumps(snapshot, ensure_ascii=False)
+            for value in ("private.invalid", "secret-key", "secret-file", str(self.root)):
+                self.assertNotIn(value, raw)
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_panel_monitor_queue_merge_and_next_due(self, clock):
+        self._mp_event(self.video)
+        other = self.video.with_name("示例剧 - S01E174.mkv")
+        clock.return_value = 510
+        self._mp_event(other)
+        clock.return_value = 520
+        self._mp_event(self.video)
+        status = self.plugin.status()
+        self.assertEqual((status["queued"], status["retries"]), (2, 0))
+        self.assertEqual((status["next"], status["wait"]), (other.name, 110))
+        self.assertEqual(sum(log["kind"] == "入队" for log in status["logs"]), 2)
+        self.plugin.process_pending()
+        self.assertIsNone(self.plugin.status()["batch"])
+        self.plugin.scan()
+        self.assertEqual(self.plugin.status()["batch"]["counts"]["deferred"], 1)
+        self.lookup.assert_not_called()
+
+    def test_panel_jellyfin_refresh_phase_and_retry_totals(self):
+        snapshots = []
+
+        def post(*args, **kwargs):
+            snapshots.append(self.plugin.status()["batch"])
+            return NS(status_code=503 if len(snapshots) == 1 else 204, content=b"")
+
+        self.jf.post_data.side_effect = post
+        self.plugin.scan()
+        self.assertEqual(snapshots[0]["phase"], "refresh")
+        self.assertEqual(snapshots[0]["current"], "")
+        failed = self.plugin.status()["batch"]
+        self.assertEqual((failed["pending"], failed["notified"]), (1, 0))
+        self.plugin.scan()
+        recovered = self.plugin.status()["batch"]
+        self.assertEqual((recovered["pending"], recovered["notified"]), (0, 1))
+        self.assertEqual(len(snapshots), 2)
+        self.download.assert_called_once()
+
+    def test_panel_admin_routes_no_store_and_scan_confirmation(self):
+        class Denied(Exception):
+            def __init__(self, status_code, detail):
+                super().__init__(detail)
+                self.status_code = status_code
+
+        admin = Mock()
+        modules = {
+            "app.db.user_oper": NS(get_current_active_superuser=admin),
+            "fastapi": NS(Depends=lambda fn: NS(dependency=fn), HTTPException=Denied, Response=NS),
+        }
+        with patch.dict("sys.modules", modules):
+            routes = {route["path"]: route for route in self.plugin.get_api()}
+        self.assertEqual(set(routes), {"/status", "/defaults", "/scan"})
+        for path, route in routes.items():
+            self.assertEqual(route["auth"], "bear")
+            self.assertFalse(route.get("allow_anonymous"))
+            self.assertEqual(route["methods"], ["POST" if path == "/scan" else "GET"])
+            guard = route["dependencies"][0].dependency
+            self.assertIs(guard.__defaults__[0].dependency, admin)
+            for active, superuser in ((True, False), (False, True)):
+                with self.assertRaises(Denied) as exc:
+                    guard(NS(is_active=active, is_superuser=superuser))
+                self.assertEqual(exc.exception.status_code, 403)
+            guard(NS(is_active=True, is_superuser=True))
+        for path in ("/status", "/defaults"):
+            response = NS(headers={})
+            result = routes[path]["endpoint"](response)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertIn("preview", result)
+        scan = routes["/scan"]["endpoint"]
+        self.assertFalse(scan({"paths": "/override"})["success"])
+        with patch.object(self.plugin, "request_scan") as request:
+            scan({"preview": False, "paths": "/override", "server": "other"})
+            request.assert_called_once_with(False)
+
+    def test_panel_incomplete_persistence_never_locks_new_run(self):
+        for value in (
+            {"batch": {"phase": "done"}, "logs": [{"id": "old"}]},
+            {"batch": {"phase": "scrape"}, "logs": None},
+        ):
+            self.plugin.save_data("panel_v1", value)
+            self.plugin.init_plugin(self.config)
+            self.assertTrue(self.plugin.get_state())
+            self.assertIsNone(self.plugin.status()["batch"])
+        self.plugin.scan()
+        self.assertEqual(self.plugin.status()["batch"]["phase"], "done")
+
+    def test_panel_released_components_and_dashboard(self):
+        import re
+
+        plugin = self.plugin
+        mode, relative = plugin.get_render_mode()
+        self.assertEqual(mode, "vue")
+        self.assertIsNone(plugin.get_page())
+        self.assertIsNone(plugin.get_form()[0])
+        self.assertIn("家庭", plugin.get_form()[1]["_servers"])
+        self.assertIsNone(plugin.get_dashboard(key="")[2])
+        assets = Path(__file__).resolve().parents[1] / "plugins.v2" / "episodestillfill" / relative
+        entry = (assets / "remoteEntry.js").read_text()
+        for key in ("Page", "Config", "Dashboard"):
+            self.assertIn(f'"./{key}"', entry)
+        files = re.findall(r"""["'](?:\./)?([\w.-]+\.(?:js|css))["']""", entry)
+        self.assertGreaterEqual(len(files), 5)
+        for name in files:
+            self.assertTrue((assets / name).is_file(), name)
