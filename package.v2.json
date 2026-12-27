@@ -18,5 +18,19 @@
       "v1.0.1": "默认使用国内 IPv4 查询源，适配国内直连、境外走 VPN 的分流网络。自动迁移旧默认列表，新增只读出口检测。",
       "v1.0.0": "首次发布，支持单企业多应用、保留原白名单、回读校验与登录后补同步。"
     }
+  },
+  "EpisodeStillFill": {
+    "name": "TMDB 单集补图",
+    "description": "入库后延迟检查、指定目录补漏，只补缺失的单集剧照，可按路径通知 Jellyfin 刷新。",
+    "labels": "刮削,媒体库",
+    "version": "1.0.0",
+    "icon": "scraper.png",
+    "author": "WinnSnow",
+    "level": 1,
+    "v3": false,
+    "system_version": ">=2.12.0,<3",
+    "history": {
+      "v1.0.0": "单集详情和图片列表双重查图，支持预览、入库补图、定时补漏和 Jellyfin 路径刷新。"
+    }
   }
 }

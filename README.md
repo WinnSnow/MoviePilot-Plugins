@@ -1,3 +1,12 @@
+# MoviePilot 插件仓库
+
+| 插件 | 适用版本 | 功能 |
+|---|---|---|
+| [TMDB 单集补图](docs/EpisodeStillFill.md) | V2 | 入库延迟补图、历史目录补漏、通知 Jellyfin 按路径刷新 |
+| [企微可信IP守护](#企微可信ip守护--wecomipguard) | V2、V3 | 企微可信 IP 自动维护、CookieCloud 同步和消息指令 |
+
+两个插件共用市场地址 `https://github.com/WinnSnow/MoviePilot-Plugins`，按需独立安装。
+
 # 企微可信IP守护 · WeComIPGuard
 
 支持 MoviePilot V2 和 V3，面向单企业、多应用、动态公网 IPv4 的内网或 VPN 部署。插件通过企微管理后台维护可信 IP。它保留固定地址和其他服务器的地址，只替换自己添加并回读确认的地址。
