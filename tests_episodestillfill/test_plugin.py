@@ -209,3 +209,224 @@ class PluginTests(unittest.TestCase):
         self.lookup.assert_called_once()
         self.assertTrue(self.jpg.exists())
         self.assertFalse(other.with_suffix(".jpg").exists())
+
+    def test_legacy_and_new_install_defaults(self):
+        self.assertEqual(self.plugin.get_form()[1]["scope"], "episode")
+        self.assertEqual(self.plugin.get_form()[1]["watch"], "off")
+        self.plugin.init_plugin(None)
+        _, defaults = self.plugin.get_form()
+        self.assertEqual(defaults["scope"], "all")
+        self.assertEqual(defaults["watch"], "auto")
+        self.assertTrue(defaults["preview"])
+        self.assertTrue(defaults["respect"])
+
+    def test_reenable_disabled_legacy_config_keeps_old_scope(self):
+        old = self.config | {"enabled": False}
+        self.plugin.init_plugin(old)
+        self.assertFalse(self.plugin.get_state())
+        _, defaults = self.plugin.get_form()
+        self.plugin.init_plugin(defaults | old | {"enabled": True})
+        self.assertEqual(self.plugin._options.scope, "episode")
+        self.assertEqual(self.plugin._options.watch, "off")
+        self.assertFalse(self.plugin._options.respect)
+        self.assertFalse(self.plugin._options.preview)
+        self.assertEqual(self.plugin._options.server, "家庭")
+
+    def _mp_event(self, path, movie=False, identity=101):
+        self.plugin.on_transfer(
+            NS(
+                event_type=self.events.MetadataScrape,
+                event_data={
+                    "mediainfo": NS(
+                        type=self.media.MOVIE if movie else self.media.TV,
+                        tmdb_id=identity,
+                        episode_group=None,
+                    ),
+                    "fileitem": NS(type="dir", path=str(path.parent), storage="local"),
+                    "file_list": [str(path)],
+                },
+            )
+        )
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_movie_events_smart_scan_and_refresh(self, clock):
+        movie = self.root / "电影 (2026)" / "电影 (2026).mkv"
+        movie.parent.mkdir()
+        movie.touch()
+        self.plugin.init_plugin(self.config | {"scope": "all", "watch": "off", "delay": 30})
+        self._mp_event(movie, movie=True, identity=77)
+        clock.return_value = 534
+        with patch(
+            "episodestillfill.TmdbClient._get",
+            return_value={
+                "id": 77,
+                "title": "电影",
+                "poster_path": "/poster.jpg",
+                "backdrop_path": "/bg.jpg",
+            },
+        ) as get:
+            self.plugin.process_pending()
+            get.assert_called_once_with("https://api.invalid/3/movie/77", api=True)
+        self.assertTrue((movie.parent / "poster.jpg").exists())
+        self.assertTrue((movie.parent / "backdrop.jpg").exists())
+        self.assertIn("<tmdbid>77</tmdbid>", movie.with_suffix(".nfo").read_text())
+        self.assertEqual(self.download.call_count, 2)
+        self.jf.post_data.assert_called_once()
+        updates = json.loads(self.jf.post_data.call_args.kwargs["data"])["Updates"]
+        self.assertEqual([u["Path"] for u in updates], ["/tv/电影 (2026)/电影 (2026).mkv"])
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_debounce_watch_merge_and_inflight_guard(self, clock):
+        with patch("episodestillfill.DirectoryWatcher") as watcher:
+            self.plugin.init_plugin(
+                self.config | {"scope": "images", "watch": "auto", "delay": 30, "paths": str(self.video)}
+            )
+            changed = watcher.call_args.args[3]
+            changed(self.video)
+            self._mp_event(self.video)
+            clock.return_value = 524
+            changed(self.video)
+            self.assertEqual(self.plugin._queue[self.video].media_id, 101)
+            self.assertEqual(len(self.plugin._queue), 1)
+            clock.return_value = 531
+            self.plugin.process_pending()
+            self.plugin.scan()
+            self.lookup.assert_not_called()
+            self.video.write_bytes(b"still copying")
+            clock.return_value = 555
+            self.plugin.process_pending()
+            self.lookup.assert_not_called()
+            clock.return_value = 586
+            self.plugin.process_pending()
+            self.assertTrue(self.jpg.exists())
+            self.jf.post_data.assert_called_once()
+            self.plugin.stop_service()
+            watcher.return_value.stop.assert_called_once()
+            changed(self.video)
+            self.assertFalse(self.plugin._queue)
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_replace_pending_movie_does_not_inherit_media_id(self, clock):
+        with patch("episodestillfill.DirectoryWatcher") as watcher:
+            self.plugin.init_plugin(self.config | {"scope": "all", "watch": "auto"})
+            changed = watcher.call_args.args[3]
+            changed(self.video)
+            self._mp_event(self.video)
+            self.video.rename(self.video.with_suffix(".old"))
+            self.video.touch()
+            changed(self.video)
+            self.assertIsNone(self.plugin._queue[self.video].media_id)
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_retry_no_image_then_available(self, clock):
+        self.plugin.init_plugin(self.config | {"scope": "images", "paths": str(self.video), "delay": 30})
+        self.lookup.side_effect = [None, "/now.jpg"]
+        self._mp_event(self.video)
+        clock.return_value = 530
+        self.plugin.process_pending()
+        self.jf.post_data.assert_not_called()
+        clock.return_value = 1429
+        self.plugin.process_pending()
+        self.lookup.assert_called_once()
+        clock.return_value = 1430
+        self.plugin.process_pending()
+        self.assertTrue(self.jpg.exists())
+        self.jf.post_data.assert_called_once()
+        self.assertFalse(self.plugin._queue)
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_native_finishes_during_wait_no_requests_or_refresh(self, clock):
+        self.plugin.init_plugin(self.config | {"scope": "all", "paths": str(self.video)})
+        self._mp_event(self.video)
+        self.video.with_suffix(".nfo").write_text("<episodedetails><tmdbid>202</tmdbid></episodedetails>")
+        self.jpg.write_bytes(b"native")
+        clock.return_value = 622
+        with patch("episodestillfill.TmdbClient._get") as get:
+            self.plugin.process_pending()
+            get.assert_not_called()
+        self.lookup.assert_not_called()
+        self.jf.post_data.assert_not_called()
+        self.assertEqual(self.jpg.read_bytes(), b"native")
+
+    def test_full_tv_fallback_remembers_nfo_and_refreshes_changed_paths(self):
+        with (
+            patch("episodestillfill.DirectoryWatcher") as watcher,
+            patch("episodestillfill.TmdbClient._get") as get,
+        ):
+            self.plugin.init_plugin(self.config | {"scope": "all", "watch": "auto"})
+            get.side_effect = [
+                {"id": 202, "name": "单集", "season_number": 1, "episode_number": 173},
+                {"id": 303, "name": "季", "season_number": 1, "poster_path": "/season.jpg"},
+                {"id": 101, "name": "剧", "poster_path": "/tv.jpg", "backdrop_path": "/background.jpg"},
+            ]
+            self.plugin.scan()
+            self.plugin.scan()
+            self.assertEqual(get.call_count, 3)
+            self.jf.post_data.assert_called_once()
+            updates = json.loads(self.jf.post_data.call_args.kwargs["data"])["Updates"]
+            self.assertCountEqual(
+                [u["Path"] for u in updates], ["/tv", "/tv/Season 1", "/tv/Season 1/示例剧 - S01E173.mkv"]
+            )
+            own = self.video.with_suffix(".nfo")
+            ignored = watcher.call_args.kwargs["ignore"]
+            self.assertTrue(ignored(own))
+            own.write_text("<episodedetails/>")
+            self.assertFalse(ignored(own))
+
+    @patch("episodestillfill.time.monotonic", return_value=500)
+    def test_selected_roots_merge_and_wait_for_mp(self, clock):
+        self.plugin.init_plugin(
+            self.config
+            | {"scope": "images", "libraries": [str(self.root)], "paths": str(self.video), "delay": 30}
+        )
+        self.assertEqual(self.plugin._options.roots, (self.root,))
+        self._mp_event(self.video)
+        clock.return_value = 600
+        with patch("episodestillfill.native_busy", return_value=True):
+            self.plugin.process_pending()
+            self.assertIn(self.video, self.plugin._queue)
+            self.lookup.assert_not_called()
+        self.jpg.write_bytes(b"mp")
+        with (
+            patch("episodestillfill.native_busy", return_value=False),
+            patch("episodestillfill.TmdbClient.artwork", return_value=None),
+        ):
+            self.plugin.process_pending()
+        self.lookup.assert_not_called()
+        self.assertEqual(self.jpg.read_bytes(), b"mp")
+
+    def test_monitor_only_real_file_ends_in_one_notification(self):
+        import importlib.util
+        import time
+
+        if not importlib.util.find_spec("watchfiles"):
+            self.skipTest("缺少宿主依赖 watchfiles")
+        with patch("episodestillfill.watcher._network", return_value=False):
+            self.plugin.init_plugin(
+                self.config
+                | {"scope": "all", "watch": "auto", "auto": False, "paths": str(self.video), "delay": 30}
+            )
+            end = time.monotonic() + 5
+            while time.monotonic() < end and "监听中" not in self.plugin._watcher.status:
+                time.sleep(0.05)
+            self.assertIn("监听中", self.plugin._watcher.status)
+            self.assertIn(self.plugin.process_pending, [j["func"] for j in self.plugin.get_service()])
+            self.video.write_bytes(b"copy")
+            end = time.monotonic() + 5
+            while time.monotonic() < end and not self.plugin._queue:
+                time.sleep(0.05)
+            self.assertIn(self.video, self.plugin._queue)
+            due = self.plugin._queue[self.video].due
+            with (
+                patch("episodestillfill.time.monotonic", return_value=due + 1),
+                patch(
+                    "episodestillfill.TmdbClient.episode_detail",
+                    return_value={"id": 202, "season_number": 1, "episode_number": 173, "name": "新一集"},
+                ),
+            ):
+                self.plugin.process_pending()
+            self.assertTrue(self.jpg.is_file())
+            self.assertTrue(self.video.with_suffix(".nfo").is_file())
+            time.sleep(0.65)
+            self.assertFalse(self.plugin._queue)
+            self.jf.post_data.assert_called_once()

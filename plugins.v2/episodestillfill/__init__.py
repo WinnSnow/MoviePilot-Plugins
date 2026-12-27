@@ -1,9 +1,9 @@
-"""MoviePilot v2 单集补图：原生刮削优先，独立检查最终落盘结果。"""
+"""MP v2：入库事件与媒体目录监控共用延迟队列，实际缺项才补刮。"""
 
 import os
 import time
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Lock
 
@@ -15,14 +15,18 @@ from app.log import logger
 from app.plugins import _PluginBase
 from app.schemas.types import EventType, MediaType
 
+from . import form
 from .core import Skip, repair
+from .host import HostRules, local_libraries, native_busy
 from .jellyfin import mapped_path, notify, parse_mappings
+from .smart import MissingFiles
 from .tmdb import StopBatch, TmdbClient
+from .watcher import DirectoryWatcher
 
 
 @dataclass(frozen=True)
 class Options:
-    """每次运行只使用同一份配置；重载时旧任务停止写入。"""
+    """重载配置时使旧的任务和监控回调失效。"""
 
     roots: tuple[Path, ...]
     extensions: frozenset[str]
@@ -32,19 +36,32 @@ class Options:
     hours: int
     server: str
     mappings: list
+    scope: str
+    watch: str
+    delay: int
+    respect: bool
 
     @classmethod
     def load(cls, config):
-        """只接受明确指定的本地绝对路径，不在路径缺失时扩大扫描范围。"""
+        """v1.0 配置缺少新增选项，保持其原有补图范围和触发方式。"""
         lines = (config.get("paths") or "").splitlines()
-        roots = tuple(dict.fromkeys(Path(s.strip()) for s in lines if s.strip()))
+        libraries = config.get("libraries") or []
+        if not isinstance(libraries, list) or not all(isinstance(p, str) for p in libraries):
+            raise ValueError("请重新选择 MP 本地媒体库目录")
+        roots = tuple(dict.fromkeys(Path(s.strip()) for s in [*libraries, *lines] if s.strip()))
         if not roots or any(
             not p.is_absolute() or p.parent == p or ".." in p.parts or "\0" in str(p) for p in roots
         ):
             raise ValueError("请填写 MP 容器内的绝对路径，不能使用根目录或 ..")
-        hours = str(config.get("hours", 12))
+        hours, delay = str(config.get("hours", 12)), str(config.get("delay", 120))
         if not hours.isdecimal() or not 1 <= int(hours) <= 720:
             raise ValueError("目录补漏间隔需为 1～720 小时的整数")
+        if not delay.isdecimal() or not 30 <= int(delay) <= 3600:
+            raise ValueError("静默等待需为 30～3600 秒的整数")
+        scope, watch = config.get("scope", "episode"), config.get("watch", "off")
+        if scope not in ("episode", "images", "all") or watch not in ("off", "auto", "poll"):
+            raise ValueError("请选择有效的补刮和监控模式")
+        roots = tuple(r for r in roots if not any(parent in roots for parent in r.parents))
         return cls(
             roots,
             frozenset(ext.lower() for ext in settings.RMT_MEDIAEXT),
@@ -54,18 +71,27 @@ class Options:
             int(hours),
             config.get("server") or "",
             parse_mappings(config.get("mapping") or ""),
+            scope,
+            watch,
+            int(delay),
+            bool(config.get("respect", "scope" in config)),
         )
 
+    def contains(self, path: Path) -> bool:
+        """按目录边界匹配，不能把 /tv2 当作 /tv。"""
+        return ".." not in path.parts and any(path.is_relative_to(r) for r in self.roots)
+
     def includes(self, video: Path) -> bool:
-        """先按路径分段检查事件范围，事件线程不访问文件系统。"""
+        """只接受可能的正式视频，排除临时下载和隐藏文件。"""
         return (
             video.suffix.lower() in self.extensions
-            and ".." not in video.parts
-            and any(video.is_relative_to(root) for root in self.roots)
+            and self.contains(video)
+            and not video.name.startswith((".", "#", "@", "~"))
+            and not video.stem.casefold().endswith((".part", ".tmp", ".partial", ".download"))
         )
 
     def allows_parent(self, video: Path) -> bool:
-        """拒绝经目录链接越界的事件，允许视频本身是指向下载源的软链接。"""
+        """目录链接不得越界；视频软链接仍在链接旁补图。"""
         return any(
             video == root
             or (video.is_relative_to(root) and video.parent.resolve().is_relative_to(root.resolve()))
@@ -73,18 +99,40 @@ class Options:
         )
 
 
+@dataclass(frozen=True)
+class Work:
+    """按视频路径合并重复变动，保留 MP 提供的精确身份。"""
+
+    video: Path
+    due: float = 0
+    kind: str = ""
+    media_id: int | None = None
+    grouped: bool = False
+    stamp: tuple | None = None
+    attempt: int = 0
+
+
+def _stamp(path):
+    """用文件身份、大小和修改时间识别仍在复制或被替换的文件。"""
+    try:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    except OSError:
+        return None
+
+
 def _servers():
-    """读取已启用的 Jellyfin 实例，不在插件配置内另存凭据。"""
+    """读取已启用的 Jellyfin 实例，不另存凭据。"""
     return MediaServerHelper().get_services(type_filter="jellyfin")
 
 
 class EpisodeStillFill(_PluginBase):
-    """TMDB 单集补图插件。"""
+    """沿用原插件 ID，升级不需要重新安装。"""
 
-    plugin_name = "TMDB 单集补图"
-    plugin_desc = "入库后延迟检查、指定目录补漏，只补缺失的单集剧照，可按路径通知 Jellyfin 刷新。"
+    plugin_name = "TMDB 智能补刮"
+    plugin_desc = "监控媒体库，等 MP 刮削后只补缺失的电影和电视剧海报、背景图、季海报、单集图及 NFO，按路径通知 Jellyfin。"
     plugin_icon = "scraper.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_label = "刮削,媒体库"
     plugin_author = "WinnSnow"
     author_url = "https://github.com/WinnSnow/MoviePilot-Plugins"
@@ -97,51 +145,73 @@ class EpisodeStillFill(_PluginBase):
         self._queue_lock = Lock()
         self._run_lock = Lock()
         self._queue = {}
+        self._written = OrderedDict()
+        self._watcher = None
         self._options = None
+        self._legacy_config = False
         self._error = ""
         self._summary = ""
 
     def init_plugin(self, config: dict | None = None):
-        """校验配置，任务全部交给 MP 调度器。"""
+        """先停止上一轮监控，旧配置不自动扩大写入范围。"""
         self.stop_service()
-        self._error = ""
-        self._summary = ""
-        if config and config.get("enabled"):
-            try:
-                self._options = Options.load(config)
-            except ValueError as err:
-                self._error = str(err)
-                logger.error(f"单集补图未启用：{err}")
+        self._error = self._summary = ""
+        # MP 会把已存配置覆盖到表单默认值上。即使旧插件处于停用状态，
+        # 重新启用时也不能为缺失的新字段自动选中整个媒体库补刮。
+        self._legacy_config = bool(config) and "scope" not in config
+        if not config or not config.get("enabled"):
+            return
+        try:
+            cfg = Options.load(config)
+        except ValueError as err:
+            self._error = str(err)
+            logger.error(f"智能补刮未启用：{err}")
+            return
+        self._options = cfg
+        if cfg.watch != "off":
+            self._watcher = DirectoryWatcher(
+                cfg.roots,
+                cfg.extensions,
+                cfg.watch,
+                lambda path: self._enqueue(cfg, Work(path, stamp=_stamp(path))),
+                logger,
+                ignore=self._ignore_nfo,
+            )
+            self._watcher.start()
 
     def get_state(self):
         """返回启用状态。"""
         return self._options is not None
 
     def stop_service(self):
-        """使当前批次失效，清除等待中的入库事件。"""
+        """锁外停止监控，避免等待中的监控回调和重载互锁。"""
         with self._queue_lock:
             self._options = None
+            watcher, self._watcher = self._watcher, None
             self._queue.clear()
+            self._written.clear()
+        if watcher:
+            watcher.stop()
 
     def get_service(self):
-        """这两项计划任务也可以直接在 MP 中手动执行。"""
+        """复用 MP 定时任务，支持手动扫描。"""
         cfg = self._options
         if not cfg:
             return []
         jobs = [
             {
                 "id": "scan",
-                "name": "单集补图 · 目录补漏",
+                "name": "智能补刮 · 目录补漏",
                 "trigger": "interval",
                 "func": self.scan,
                 "kwargs": {"hours": cfg.hours},
             }
         ]
-        if cfg.auto:
+        if cfg.auto or cfg.watch != "off":
             jobs.append(
                 {
                     "id": "pending",
-                    "name": "单集补图 · 入库复查",
+                    "name": "智能补刮 · 变动复查",
                     "trigger": "interval",
                     "func": self.process_pending,
                     "kwargs": {"minutes": 1},
@@ -149,22 +219,61 @@ class EpisodeStillFill(_PluginBase):
             )
         return jobs
 
+    def _record_write(self, path):
+        """只忽略本插件刚写入的同一份 NFO，外部修改仍会触发。"""
+        if path.suffix == ".nfo" and self._watcher:
+            stamp = _stamp(path)
+            with self._queue_lock:
+                self._written[path] = stamp
+                if len(self._written) > 2048:
+                    self._written.popitem(last=False)
+
+    def _ignore_nfo(self, path):
+        with self._queue_lock:
+            stamp = self._written.get(path)
+        return stamp is not None and stamp == _stamp(path)
+
+    def _enqueue(self, cfg, job):
+        if not cfg.includes(job.video):
+            return
+        with self._queue_lock:
+            if cfg is not self._options:
+                return
+            old = self._queue.get(job.video)
+            if old and old.stamp and job.stamp and old.stamp[:2] != job.stamp[:2]:
+                # 同路径换片时不得沿用旧片的 TMDB 身份或剧集组。
+                old = None
+            if old:
+                job = replace(
+                    job,
+                    kind=job.kind or old.kind,
+                    media_id=job.media_id or old.media_id,
+                    grouped=job.grouped or old.grouped,
+                    stamp=job.stamp or old.stamp,
+                )
+            self._queue[job.video] = replace(job, due=time.monotonic() + cfg.delay)
+
     @eventmanager.register([EventType.TransferComplete, EventType.MetadataScrape])
     def on_transfer(self, event: Event):
-        """两个事件都可能早于原生刮削结束，合并相同目标后再延迟复查。"""
+        """MP 事件并非刮削结束标志，只登记本地目标，绝不阻塞整理线程。"""
         cfg = self._options
         if not cfg or not cfg.auto or not event:
             return
         data = event.event_data or {}
         media = data.get("mediainfo")
-        if not media or media.type != MediaType.TV:
+        kind = {MediaType.TV: "tv", MediaType.MOVIE: "movie"}.get(getattr(media, "type", None))
+        if not kind or (kind == "movie" and cfg.scope == "episode"):
             return
         if event.event_type == EventType.TransferComplete:
             transfer = data.get("transferinfo")
-            if not transfer or not transfer.success:
+            if (
+                not transfer
+                or not transfer.success
+                or (cfg.respect and getattr(transfer, "need_scrape", None) is False)
+            ):
                 return
-            item = transfer.target_item or transfer.target_diritem
-            paths = transfer.file_list_new
+            item = getattr(transfer, "target_item", None) or getattr(transfer, "target_diritem", None)
+            paths = getattr(transfer, "file_list_new", None)
         else:
             item = data.get("fileitem")
             paths = data.get("file_list")
@@ -173,129 +282,185 @@ class EpisodeStillFill(_PluginBase):
         if item.type == "file":
             paths = [item.path]
         raw_id = str(getattr(media, "tmdb_id", ""))
-        show_id = int(raw_id) if raw_id.isdecimal() and len(raw_id) <= 12 else None
+        media_id = int(raw_id) if raw_id.isdecimal() and len(raw_id) <= 12 else None
         grouped = bool(getattr(media, "episode_group", None))
-        due = time.monotonic() + 120
-        with self._queue_lock:
-            if cfg is not self._options:
-                return
-            for raw in paths or []:
-                if raw and cfg.includes(video := Path(raw)):
-                    _, old_id, old_group = self._queue.get(video, (0, None, False))
-                    self._queue[video] = (due, show_id or old_id, grouped or old_group)
+        for raw in paths or []:
+            if raw:
+                self._enqueue(cfg, Work(Path(raw), kind=kind, media_id=media_id, grouped=grouped))
 
     def process_pending(self):
-        """由 MP 每分钟检查到期任务，空队列不访问 TMDB 和 Jellyfin。"""
-        self._run(incoming=True)
+        """每分钟处理静默期已过的文件，空队列不访问 TMDB。"""
+        if self._queue and not native_busy():
+            self._run(incoming=True)
 
     def scan(self):
-        """递归检查配置路径，包括历史缺图和上次没有可用剧照的剧集。"""
+        """手动或定期补漏，包括监听启动前和离线期间的变化。"""
         self._run(incoming=False)
 
     def _videos(self, cfg):
-        """按照视频扩展名筛选，不跟随子目录链接，不打开视频内容。"""
+        """不跟随子目录链接；等待原生刮削的文件不提前处理。"""
         for root in cfg.roots:
             if cfg is not self._options:
                 return
-            if root.is_file() and root.suffix.lower() in cfg.extensions:
-                yield root, None, False
+            if root.is_file() and cfg.includes(root):
+                yield Work(root)
             elif root.is_dir():
                 for base, dirs, files in os.walk(
                     root, onerror=lambda e: logger.warning(f"目录访问失败：{e}")
                 ):
                     if cfg is not self._options:
                         return
-                    dirs[:] = [d for d in dirs if not d.startswith((".", "#", "@"))]
+                    dirs[:] = [d for d in dirs if not d.startswith((".", "#", "@", "~", "$RECYCLE.BIN"))]
                     for name in files:
                         video = Path(base, name)
-                        if not name.startswith(".") and video.suffix.lower() in cfg.extensions:
-                            yield video, None, False
+                        if cfg.includes(video):
+                            yield Work(video)
             else:
                 logger.warning(f"请检查 MP 内的目录或视频路径：{root}")
 
+    def _ready(self, cfg):
+        """仅取一批到期任务，避免大量文件同时入库长期占用调度线程。"""
+        jobs = []
+        now = time.monotonic()
+        with self._queue_lock:
+            if cfg is self._options:
+                for job in self._queue.values():
+                    if job.due <= now:
+                        jobs.append(job)
+                        if len(jobs) == 150:
+                            break
+                for job in jobs:
+                    del self._queue[job.video]
+        return jobs
+
+    def _retry(self, cfg, job):
+        """短时间未配图或网络失败先延时重查，之后退回常规定时补漏。"""
+        delays = (900, 3600, 14400)
+        if job.attempt >= len(delays) or cfg.preview:
+            return
+        due = time.monotonic() + delays[job.attempt]
+        stamp = job.stamp or _stamp(job.video)
+        with self._queue_lock:
+            if cfg is self._options:
+                self._queue.setdefault(
+                    job.video, replace(job, stamp=stamp, due=due, attempt=job.attempt + 1)
+                )
+
+    def _process(self, cfg, job, batch, groups, stats, saved):
+        """一次只补某个视频缺少的项目，文件变化或重载后立即放弃本轮写入。"""
+        video = job.video
+        with self._queue_lock:
+            pending = self._queue.get(video)
+            if pending and not pending.attempt:
+                return False
+        if not video.is_file() or not cfg.allows_parent(video):
+            return False
+        initial = _stamp(video)
+        if job.stamp and job.stamp != initial:
+            if not initial:
+                return False
+            if job.stamp[:2] != initial[:2]:
+                job = Work(video)
+            self._enqueue(cfg, replace(job, stamp=initial, attempt=0))
+            return False
+
+        def cancelled():
+            with self._queue_lock:
+                changed = self._queue.get(video)
+            return (
+                cfg is not self._options
+                or (changed and not changed.attempt)
+                or not initial
+                or initial != _stamp(video)
+                or not cfg.allows_parent(video)
+            )
+
+        grouped = job.grouped or str(video.parent) in groups
+        if cfg.scope == "episode":
+            if not batch.rules.allowed(video, "episode", "thumb"):
+                return False
+            result = repair(
+                video, batch.client, cfg.preview, job.media_id, grouped or cfg.strict, cancelled
+            )
+            results = [(result, None)]
+        else:
+            results = batch.process(video, job.kind, job.media_id, grouped, cancelled, self._record_write)
+        retry = False
+        count = 0
+        for result, target in results:
+            count += 1
+            stats[result] += 1
+            path = target.path if target else video.with_suffix(".jpg")
+            notify_path = path.parent if target and target.kind in ("season", "tv") else video
+            if result == "saved":
+                saved.add(notify_path)
+                logger.info(f"已补刮：{path}")
+            elif result == "preview":
+                logger.info(f"预览可补：{path}（Jellyfin：{mapped_path(notify_path, cfg.mappings)}）")
+            elif result in ("missing", "skip"):
+                retry = True
+        if not count:
+            stats["complete"] += 1
+        return retry
+
     def _run(self, incoming):
-        """扫描与事件互斥；忙时入库任务仍留在队列中。"""
+        """目录扫描与变动队列互斥；忙时入库任务仍留在队列中。"""
         cfg = self._options
         if not cfg or not self._run_lock.acquire(blocking=False):
             return
         try:
+            jobs = self._ready(cfg) if incoming else self._videos(cfg)
+            if not jobs:
+                return
+            groups = set(self.get_data("group_dirs") or [])
             if incoming:
-                now = time.monotonic()
-                with self._queue_lock:
-                    if cfg is not self._options:
-                        return
-                    jobs = [(p, sid, group) for p, (due, sid, group) in self._queue.items() if due <= now]
-                    for path, _, _ in jobs:
-                        del self._queue[path]
-                if not jobs:
-                    return
-            else:
-                jobs = self._videos(cfg)
-            # 目录补漏没有入库事件的剧集组信息，记住曾使用剧集组的季目录。
-            group_dirs = set(self.get_data("group_dirs") or [])
-            if incoming:
-                observed = {str(video.parent) for video, _, grouped in jobs if grouped}
-                if observed - group_dirs:
-                    group_dirs.update(observed)
-                    self.save_data("group_dirs", sorted(group_dirs))
-            stats = Counter()
-            saved = []
+                observed = {str(job.video.parent) for job in jobs if job.grouped}
+                if observed - groups:
+                    groups.update(observed)
+                    self.save_data("group_dirs", sorted(groups))
+            stats, saved = Counter(), set()
             logger.info(
-                f"开始{'入库复查' if incoming else '目录补漏'}，模式：{'预览' if cfg.preview else '补图'}"
+                f"开始{'变动复查' if incoming else '目录补漏'}，模式：{'预览' if cfg.preview else cfg.scope}"
             )
             with requests.Session() as session:
-                client = TmdbClient(session, settings, logger)
-                for video, show_id, grouped in jobs:
+                batch = MissingFiles(
+                    cfg, TmdbClient(session, settings, logger), HostRules(logger, cfg.respect), logger
+                )
+                for index, job in enumerate(jobs):
                     if cfg is not self._options:
                         break
                     try:
-                        if incoming and not cfg.allows_parent(video):
-                            continue
-                        if not incoming:
-                            with self._queue_lock:
-                                if video in self._queue:
-                                    continue
-                        if not video.is_file():
-                            continue
-                        strict = grouped or cfg.strict or str(video.parent) in group_dirs
-                        result = repair(
-                            video,
-                            client,
-                            cfg.preview,
-                            show_id,
-                            strict,
-                            cancelled=lambda: cfg is not self._options,
-                        )
-                        stats[result] += 1
-                        if result == "saved":
-                            saved.append(video)
-                            logger.info(f"已补图：{video.with_suffix('.jpg')}")
-                        elif result == "preview":
-                            logger.info(f"预览可补：{video.name} → {mapped_path(video, cfg.mappings)}")
+                        retry = self._process(cfg, job, batch, groups, stats, saved)
                     except StopBatch as err:
-                        logger.error(f"本次补图提前终止：{err}")
+                        logger.error(f"本次补刮提前终止：{err}")
                         stats["error"] += 1
+                        if incoming:
+                            for waiting in jobs[index:]:
+                                self._retry(cfg, waiting)
                         break
                     except (Skip, OSError) as err:
                         stats["skip"] += 1
-                        logger.warning(f"跳过 {video.name}：{err}")
-
+                        logger.warning(f"跳过 {job.video.name}：{err}")
+                        retry = True
+                    if incoming and retry:
+                        self._retry(cfg, job)
             summary = (
-                f"已有图 {stats['exists']}，可补 {stats['preview']}，已补 {stats['saved']}，"
-                f"暂时无图 {stats['missing']}，跳过或失败 {stats['skip'] + stats['error']}"
+                f"无需补刮 {stats['complete'] + stats['exists']}，可补 {stats['preview']}，"
+                f"已补 {stats['saved']}，源端暂缺 {stats['missing']}，跳过或失败 {stats['skip'] + stats['error']}"
             )
             if cfg.server and not cfg.preview:
-                summary += self._refresh(cfg, saved)
-            self._summary = f"{time.strftime('%Y-%m-%d %H:%M:%S')} · {summary}"
-            logger.info(self._summary)
+                summary += self._refresh(cfg, sorted(saved))
+            if cfg is self._options:
+                self._summary = f"{time.strftime('%Y-%m-%d %H:%M:%S')} · {summary}"
+                logger.info(self._summary)
         finally:
             self._run_lock.release()
 
     def _refresh(self, cfg, saved):
-        """失败路径单独持久化，再次运行无需重新下载图片。"""
+        """失败路径持久化，下次补漏无需重新下载。"""
         key = f"pending:{cfg.server}"
         previous = self.get_data(key) or []
-        retry = [v for v in previous if cfg.includes(Path(v))]
+        retry = [v for v in previous if cfg.contains(Path(v))]
         paths = list(dict.fromkeys([*retry, *(str(v) for v in saved)]))
         if not paths:
             if previous:
@@ -326,103 +491,26 @@ class EpisodeStillFill(_PluginBase):
 
     def get_form(self):
         """使用 MP 原生 Vuetify 配置页。"""
-        servers = list(_servers())
-        defaults = {
-            "enabled": False,
-            "preview": True,
-            "auto": True,
-            "strict": False,
-            "hours": 12,
-            "paths": "",
-            "server": servers[0] if len(servers) == 1 else "",
-            "mapping": "",
-        }
-        switches = [
-            ("enabled", "启用插件"),
-            ("preview", "仅预览，不写图、不通知"),
-            ("auto", "入库后延迟复查"),
-            ("strict", "必须核对单集 ID（剧集组推荐）"),
-        ]
-        return [
-            {
-                "component": "VForm",
-                "content": [
-                    {
-                        "component": "VRow",
-                        "content": [
-                            {
-                                "component": "VCol",
-                                "props": {"cols": 12, "md": 6},
-                                "content": [
-                                    {
-                                        "component": "VSwitch",
-                                        "props": {"model": key, "label": label, "color": "primary"},
-                                    }
-                                ],
-                            }
-                            for key, label in switches
-                        ],
-                    },
-                    {
-                        "component": "VTextarea",
-                        "props": {
-                            "model": "paths",
-                            "label": "补图范围：MP 容器内的剧集目录或单个视频，每行一个绝对路径",
-                            "placeholder": "/library/电视剧/示例剧 (2023)/Season 1",
-                            "rows": 3,
-                        },
-                    },
-                    {
-                        "component": "VTextField",
-                        "props": {
-                            "model": "hours",
-                            "label": "目录补漏间隔（小时）",
-                            "type": "number",
-                            "min": 1,
-                            "max": 720,
-                        },
-                    },
-                    {
-                        "component": "VSelect",
-                        "props": {
-                            "model": "server",
-                            "label": "补图成功后通知 Jellyfin",
-                            "items": [{"title": "不通知", "value": ""}]
-                            + [{"title": v, "value": v} for v in servers],
-                        },
-                    },
-                    {
-                        "component": "VTextarea",
-                        "props": {
-                            "model": "mapping",
-                            "label": "路径映射：MP 目录 => Jellyfin 目录，每行一条，相同留空",
-                            "placeholder": "/library => /media",
-                            "rows": 2,
-                        },
-                    },
-                    {
-                        "component": "VAlert",
-                        "props": {
-                            "type": "info",
-                            "variant": "tonal",
-                            "text": "保存后可在「定时任务」运行「单集补图 · 目录补漏」。预览只查图；确认后关闭预览再运行。"
-                            "已有图片、视频和 NFO 均不改写。服务器列表来自 MP 已启用的 Jellyfin。",
-                        },
-                    },
-                ],
-            }
-        ], defaults
+        return form.build(list(_servers()), local_libraries(), self._legacy_config)
 
     def get_page(self):
-        """显示最近一批的补图和通知结果。"""
+        """显示目录监控、待处理数和最近一批的补刮统计。"""
+        watcher = self._watcher
+        cfg = self._options
+        status = watcher.status if watcher else "关闭"
+        mode = {"episode": "仅单集补图", "images": "仅图片", "all": "图片与 NFO"}
+        info = "插件未启用"
+        if cfg:
+            info = (
+                f"{mode[cfg.scope]} · {'预览' if cfg.preview else '写入'} · 目录监控：{status} · "
+                f"等待复查 {len(self._queue)} 个视频"
+            )
         return [
             {
                 "component": "VAlert",
                 "props": {
                     "type": "error" if self._error else "info",
-                    "text": self._error
-                    or self._summary
-                    or "尚无本次启动后的运行记录，请查看插件日志或运行目录补漏。",
+                    "text": self._error or info + ("。" + self._summary if self._summary else ""),
                 },
             }
         ]

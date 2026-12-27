@@ -26,7 +26,7 @@ class Episode:
     episode_id: int | None = None
 
 
-def _nfo(path: Path, tag: str):
+def read_nfo(path: Path, tag: str | None = None):
     """只读小型、无 DTD 的本地 NFO，不解析外部实体。"""
     if not path.is_file():
         return None
@@ -38,12 +38,12 @@ def _nfo(path: Path, tag: str):
         root = ET.fromstring(raw)
     except (ET.ParseError, ValueError, LookupError) as err:
         raise Skip(f"{path.name} XML 解析失败") from err
-    if root.tag != tag:
+    if tag and root.tag != tag:
         raise Skip(f"{path.name} 不是 {tag}")
     return root
 
 
-def _id(root) -> int | None:
+def tmdb_id(root) -> int | None:
     """只读取顶层 ID，避免误用演员、导演的 tmdbid。"""
     if root is None:
         return None
@@ -55,15 +55,15 @@ def _id(root) -> int | None:
     return next(iter(ids), None)
 
 
-def identify(video: Path, show_id: int | None = None, grouped: bool = False) -> Episode:
-    """用文件名和单集 NFO 交叉核对，剧 ID 只从剧级信息取得。"""
+def episode_numbers(video: Path, nfo) -> tuple[int, int]:
+    """用文件名和单集 NFO 交叉核对季集号。"""
     markers = list(re.finditer(r"(?i)S(\d{1,3})E(\d{1,5})(?!\d)", video.stem))
     if len(markers) > 1 or (
-        markers and re.match(r"(?i)^(?:E\d|\s*[-+~&]\s*E?\d{1,5}(?!\d|[pi]))", video.stem[markers[0].end() :])
+        markers
+        and re.match(r"(?i)^(?:E\d|\s*[-+~&]\s*E?\d{1,5}(?!\d|[pi]))", video.stem[markers[0].end() :])
     ):
         raise Skip("合并集或多个季集号")
     numbers = tuple(map(int, markers[0].groups())) if markers else None
-    nfo = _nfo(video.with_suffix(".nfo"), "episodedetails")
     if nfo is not None:
         season, episode = nfo.findtext("season"), nfo.findtext("episode")
         if len(nfo.findall("episode")) > 1:
@@ -78,14 +78,21 @@ def identify(video: Path, show_id: int | None = None, grouped: bool = False) -> 
             numbers = pair
     if not numbers or not (0 <= numbers[0] <= 999 and 1 <= numbers[1] <= 99999):
         raise Skip("缺少有效的季集号")
-    episode_id = _id(nfo)
+    return numbers
+
+
+def identify(video: Path, show_id: int | None = None, grouped: bool = False) -> Episode:
+    """剧 ID 只从剧级信息取得，集 ID 只用于检查是否串集。"""
+    nfo = read_nfo(video.with_suffix(".nfo"), "episodedetails")
+    numbers = episode_numbers(video, nfo)
+    episode_id = tmdb_id(nfo)
     if grouped and not episode_id:
         raise Skip("严格核对需要单集 TMDB ID，跳过以免串集")
 
     for folder in (video.parent, video.parent.parent):
-        show = _nfo(folder / "tvshow.nfo", "tvshow")
+        show = read_nfo(folder / "tvshow.nfo", "tvshow")
         if show is not None:
-            local_id = _id(show)
+            local_id = tmdb_id(show)
             if local_id and show_id and local_id != show_id:
                 raise Skip("入库事件与 tvshow.nfo 剧 ID 不一致")
             show_id = local_id or show_id
@@ -111,7 +118,7 @@ def _has_art(video: Path) -> bool:
     return False
 
 
-def _jpeg(data: bytes) -> bytes:
+def jpeg(data: bytes) -> bytes:
     """验证完整图片，JPEG 保留原始字节，其他支持的格式转 JPEG。"""
     try:
         with Image.open(BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as image:
@@ -127,7 +134,7 @@ def _jpeg(data: bytes) -> bytes:
         raise Skip("下载内容不是有效图片") from err
 
 
-def _publish(target: Path, data: bytes) -> None:
+def publish(target: Path, data: bytes) -> None:
     """优先同目录原子发布；不支持硬链接的挂载使用独占创建。"""
     fd, name = tempfile.mkstemp(dir=target.parent, prefix=".still-")
     temp = Path(name)
@@ -161,13 +168,13 @@ def repair(video: Path, client, preview: bool, show_id=None, grouped=False, canc
         return "missing"
     if preview:
         return "preview"
-    data = _jpeg(client.download(path))
+    data = jpeg(client.download(path))
     if (cancelled and cancelled()) or not video.is_file():
         raise Skip("任务已停止或视频已移走")
     if _has_art(video):
         return "exists"
     try:
-        _publish(video.with_suffix(".jpg"), data)
+        publish(video.with_suffix(".jpg"), data)
     except FileExistsError:
         return "exists"
     return "saved"
